@@ -9,6 +9,7 @@ const guestReplyMemory = require('../services/guestReplyMemory');
 const { getHomeMaintenanceNotices } = require("../services/maintenance/homeMaintenanceNotices");
 const { isDisputedReimbursement, getReimbursementPaymentStatus } = require("../services/reimbursementStatus");
 const { getDeploymentInfo } = require("../deploymentInfo");
+const { extractTripLocationsFromText } = require("../services/saveMessage");
 const {
   getBridgeAlertSettings,
   isAndroidBridgeEnabled,
@@ -2849,7 +2850,10 @@ router.get("/", async (req, res) => {
                 OR booking.reservation_id = COALESCE(t.reservation_id, m.reservation_id))
             ORDER BY booking.message_timestamp ASC NULLS LAST, booking.id ASC LIMIT 1),
             CASE WHEN m.message_type = 'trip_booked' THEN m.amount ELSE NULL END) AS initial_booking_amount,
-          COALESCE(NULLIF(TRIM(t.pickup_location), ''), NULLIF(TRIM(m.pickup_location), '')) AS pickup_location,
+          COALESCE(
+            CASE WHEN LOWER(TRIM(t.pickup_location)) NOT IN ('', 'unknown') THEN TRIM(t.pickup_location) END,
+            CASE WHEN LOWER(TRIM(m.pickup_location)) NOT IN ('', 'unknown') THEN TRIM(m.pickup_location) END
+          ) AS pickup_location,
           t.fuel_reimbursement_total AS trip_record_fuel_reimbursement_total,
           t.toll_count AS trip_record_toll_count,
           t.toll_total AS trip_record_toll_total,
@@ -3104,7 +3108,10 @@ router.get("/", async (req, res) => {
                 OR booking.reservation_id = COALESCE(t.reservation_id, m.reservation_id))
             ORDER BY booking.message_timestamp ASC NULLS LAST, booking.id ASC LIMIT 1),
             CASE WHEN m.message_type = 'trip_booked' THEN m.amount ELSE NULL END) AS initial_booking_amount,
-          COALESCE(NULLIF(TRIM(t.pickup_location), ''), NULLIF(TRIM(m.pickup_location), '')) AS pickup_location,
+          COALESCE(
+            CASE WHEN LOWER(TRIM(t.pickup_location)) NOT IN ('', 'unknown') THEN TRIM(t.pickup_location) END,
+            CASE WHEN LOWER(TRIM(m.pickup_location)) NOT IN ('', 'unknown') THEN TRIM(m.pickup_location) END
+          ) AS pickup_location,
         t.fuel_reimbursement_total AS trip_record_fuel_reimbursement_total,
         t.toll_count AS trip_record_toll_count,
         t.toll_total AS trip_record_toll_total,
@@ -4678,9 +4685,11 @@ router.get("/", async (req, res) => {
 
 
     messagesResult.rows.forEach((row) => {
-      row.pickup_location = row.pickup_location || extractPickupLocationFromNoticeText(
-        row.normalized_text_body || row.subject || ""
-      );
+      if (row.pickup_location) return;
+      const text = row.normalized_text_body || row.subject || "";
+      const booking = row.message_type === "trip_booked" || row.message_type === "trip_changed";
+      row.pickup_location = (booking ? extractTripLocationsFromText(text).pickupLocation : null)
+        || extractPickupLocationFromNoticeText(text);
     });
     const handoffNotices = handoffResult.rows.map(mapHandoffNoticeRow);
     const inspectionExportNotices = inspectionExportResult.rows.map(

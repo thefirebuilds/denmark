@@ -83,7 +83,7 @@ test('background refresh defers under pool pressure and retries without pretendi
   assert.equal(context.getDiagnosticCacheStatus().refreshFailed, false);
 });
 
-test('fast queue returns a guest message while its diagnostic query is still pending', async () => {
+test('fast queue returns guest and booking details while its diagnostic query is still pending', async () => {
   const routes = new Map();
   const router = {};
   for (const method of ['get', 'post', 'put', 'patch', 'delete']) {
@@ -96,10 +96,17 @@ test('fast queue returns a guest message while its diagnostic query is still pen
       diagnosticCalls++;
       return new Promise(resolve => { finishDiagnostic = resolve; });
     }
-    if (sql.includes('FROM messages') && sql.includes('LIMIT $1')) return { rows: [{
-      id: 1, message_type: 'guest_message', status: 'unread',
-      subject: 'Olive has sent you a message about your Geneva', guest_message: 'Hello',
-    }] };
+    if (sql.includes('FROM messages') && sql.includes('LIMIT $1')) {
+      assert.match(sql, /LOWER\(TRIM\(t\.pickup_location\)\) NOT IN \('', 'unknown'\)/);
+      return { rows: [{
+        id: 1, message_type: 'guest_message', status: 'unread',
+        subject: 'Olive has sent you a message about your Geneva', guest_message: 'Hello',
+      }, {
+        id: 2, message_type: 'trip_booked', status: 'unread', trip_id: 10,
+        trip_workflow_stage: 'booked', subject: 'A trip was booked',
+        normalized_text_body: 'Location\n135 Fletcher Bend\nBuda, TX',
+      }] };
+    }
     return { rows: [] };
   } };
   const context = vm.createContext({ module: { exports: {} }, process: { env: {} },
@@ -113,6 +120,10 @@ test('fast queue returns a guest message while its diagnostic query is still pen
       if (name.endsWith('/returnMessageReminder')) return { getReturnMessageReminders: async () => [] };
       if (name.endsWith('/bookingMessageReminder')) return { getBookingMessageReminders: async () => [] };
       if (name.endsWith('/reimbursementStatus')) return require('../services/reimbursementStatus');
+      if (name.endsWith('/saveMessage')) return { extractTripLocationsFromText(text) {
+        assert.match(text, /^Location\n/);
+        return { pickupLocation: '135 Fletcher Bend, Buda, TX' };
+      } };
       return {};
     },
   });
@@ -122,6 +133,7 @@ test('fast queue returns a guest message while its diagnostic query is still pen
     status: () => response };
   await routes.get('get:/')({ query: { fast: '1', debug: '1', limit: '25' } }, response);
   assert.ok(payload.items.some(item => item.id === 1));
+  assert.equal(payload.items.find(item => item.id === 2)?.pickup_location, '135 Fletcher Bend, Buda, TX');
   await flush();
   assert.equal(diagnosticCalls, 1);
   assert.equal(payload.diagnostics.checkedAt, null);

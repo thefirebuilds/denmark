@@ -5,7 +5,8 @@ const path = require('node:path');
 const vm = require('node:vm');
 
 const parser = vm.createContext({
-  require: name => name === 'luxon' ? require('luxon') : {},
+  require: name => name === 'luxon' ? require('luxon')
+    : name === './vehicles/extractTuroVehicle' ? require('../services/vehicles/extractTuroVehicle') : {},
   module: { exports: {} },
 });
 vm.runInContext(fs.readFileSync(path.join(__dirname, '../services/saveMessage.js'), 'utf8'), parser);
@@ -32,6 +33,27 @@ test('location in linked Markdown tables supplies pickup and return', () => {
   const locations = parser.extractTripLocations(markdown.split('\n'));
   assert.equal(locations.pickupLocation, address);
   assert.equal(locations.returnLocation, address);
+});
+
+test('short host booking subject and MIME-style map links retain Evelina’s pickup address', () => {
+  const subject = "Evelina’s trip is booked";
+  const text = `Cha-ching! Evelina’s trip with your Honda Fit is booked from Monday at 10 AM to Wednesday at 7 PM.
+Booked trip
+Honda Fit 2016
+Reservation ID #63698789
+Location
+135 Fletcher Bend [https://maps.google.com/maps?q=30.09590,-97.86236]
+Buda, TX [https://maps.google.com/maps?q=30.09590,-97.86236]
+About the guest
+View receipt`;
+  const type = parser.classifyMessageType(subject, text);
+  assert.equal(type, 'trip_booked');
+  const booking = parser.extractStructuredFieldsByType(type, text, subject, '');
+  assert.equal(booking.guestName, 'Evelina');
+  assert.equal(booking.reservationId, 63698789);
+  assert.equal(booking.pickupLocation, '135 Fletcher Bend, Buda, TX');
+  assert.equal(booking.returnLocation, '135 Fletcher Bend, Buda, TX');
+  assert.equal(parser.classifyMessageType("Evelina’s trip is booked", "Your trip with Evelina\nView receipt"), 'renter_activity');
 });
 
 test('HTML location links supply both address lines without guest or image data', () => {

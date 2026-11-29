@@ -34,13 +34,18 @@ function extractReimbursementFields(
   return baseExtractFields(normalizedTextBody, subject, htmlBody);
 }
 
+function isShortHostBooking(subject, text) {
+  return /^.+(?:\u2019|')s trip is booked[!.]?$/i.test(subject) &&
+    /\btrip with your .+? is booked from\b/i.test(text || "");
+}
+
 function isRenterSideTuroActivity({ subject = "", normalizedTextBody = "" } = {}) {
   const subjectText = clean(subject);
   const bodyText = String(normalizedTextBody || "");
   const combined = `${subjectText}\n${bodyText}`;
 
   // Host notices share booking summary headings with renter receipts.
-  if (/\b(?:trip with your|about your)\b/i.test(subjectText)) {
+  if (/\b(?:trip with your|about your)\b/i.test(subjectText) || isShortHostBooking(subjectText, bodyText)) {
     return false;
   }
 
@@ -114,7 +119,8 @@ function classifyMessageType(subject, normalizedTextBody = "") {
     return "trip_changed";
   }
 
-  if (/^.+(?:\u2019|')s trip with your .+ is booked!?$/i.test(s)) {
+  if (/^.+(?:\u2019|')s trip with your .+ is booked!?$/i.test(s) ||
+      isShortHostBooking(s, normalizedTextBody)) {
     return "trip_booked";
   }
 
@@ -391,6 +397,7 @@ const LOCATION_STOP_LABELS = new Set([
 function cleanLocationLine(value) {
   const text = String(value || "")
     .replace(/\[([^\]]+)\]\([^\n]*?\)/g, "$1")
+    .replace(/\s*[\[(]https?:\/\/[^\])]+[\])]/gi, "")
     .replace(/\*\*/g, "")
     .replace(/^\s*\|\s*|\s*\|\s*$/g, "")
     .replace(/\s+/g, " ")
@@ -398,7 +405,7 @@ function cleanLocationLine(value) {
     .trim();
   if (!text) return null;
   if (/^[|:\s-]+$/.test(text) || /^\[?image\]?/i.test(text)) return null;
-  if (/^https?:\/\//i.test(text)) return null;
+  if (/^<?https?:\/\//i.test(text) || /^unknown$/i.test(text)) return null;
   if (/^view\b/i.test(text)) return null;
   return text;
 }
@@ -564,7 +571,7 @@ function baseExtractFields(normalizedTextBody, subject = "", htmlBody = "") {
     extractMatch(subject, /^(.+?) has added another driver to their trip with your /i) ||
     extractMatch(subject, /^(.+?) has changed their trip with your /i) ||
     extractMatch(subject, /^(.+?) has cancell?ed their trip(?: with your .+)?[.!]?$/i) ||
-    extractMatch(subject, /^(.+?)[’']s trip with your /i) ||
+    extractMatch(subject, /^(.+?)[’']s trip (?:with your |is booked\b)/i) ||
     extractMatch(subject, /^(.+?) has just rated their trip/i) ||
     extractMatch(subject, /^(.+?) has been charged for your reimbursement invoice/i) ||
     extractMatch(subject, /^(.+?) has not responded to your reimbursement invoice/i);
@@ -1249,10 +1256,11 @@ async function backfillGuestMessageBodies() {
 
 async function backfillTripLocationsFromStoredMessages() {
   await ensureMessageRuntimeSchema();
-  const { rows } = await pool.query(`SELECT id,reservation_id,subject,normalized_text_body,html_body
+  const { rows } = await pool.query(`SELECT id,reservation_id,subject,
+      COALESCE(NULLIF(normalized_text_body, ''), text_body) AS normalized_text_body,html_body
     FROM messages
     WHERE reservation_id IS NOT NULL
-      AND (normalized_text_body IS NOT NULL OR html_body IS NOT NULL)
+      AND (normalized_text_body IS NOT NULL OR text_body IS NOT NULL OR html_body IS NOT NULL)
       AND (NULLIF(TRIM(pickup_location),'') IS NULL OR LOWER(TRIM(pickup_location)) = 'unknown'
         OR NULLIF(TRIM(return_location),'') IS NULL OR LOWER(TRIM(return_location)) = 'unknown')
       AND COALESCE(message_type,'') IN ('trip_booked','trip_changed','turo_notification','renter_activity')
@@ -1367,6 +1375,7 @@ module.exports = saveMessage;
 module.exports.applyTripCloseoutSignalsFromMessage = applyTripCloseoutSignalsFromMessage;
 module.exports.extractFuelReimbursementFromText = extractFuelReimbursementFromText;
 module.exports.extractTripLocations = extractTripLocations;
+module.exports.extractTripLocationsFromText = (text) => extractTripLocations(String(text || "").split("\n"));
 module.exports.extractTripLocationsFromHtml = (html) =>
   extractTripLocations(
     htmlToStructuredText(html)
