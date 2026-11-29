@@ -3762,7 +3762,7 @@ async function handleExportGuestInspectionSheet(message) {
                 </div>
 
                 {!isDailyBriefDismissed && (
-                  <div className={`message-body ${['database_backup_ready','database_backup_failed'].includes(message.type || message.message_type) ? 'message-backup-body' : ''}`}>{buildMessageBody(message)}</div>
+                  <div className={`message-body ${['database_backup_ready','database_backup_failed'].includes(message.type || message.message_type) ? 'message-backup-body' : ''} ${['guest_message', 'guest_message_thread'].includes(message.type || message.message_type) ? 'message-guest-body' : ''}`}>{buildMessageBody(message)}</div>
                 )}
                 {(message.type || message.message_type) === 'database_backup_ready' && <div className="message-actions">
                   <a className="message-action" href={`${API_BASE}/api/database/backup/weekly/download`} download onClick={event => event.stopPropagation()}>Download latest database backup</a>
@@ -4111,7 +4111,7 @@ async function handleExportGuestInspectionSheet(message) {
                             <strong>
                               {formatTimeAgo(guestMessage.timestamp)}
                             </strong>
-                            <span>
+                            <span className="message-guest-body">
                               {guestMessage.guest_message ||
                                 guestMessage.subject ||
                                 "Guest message"}

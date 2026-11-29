@@ -590,32 +590,35 @@ function baseExtractFields(normalizedTextBody, subject = "", htmlBody = "") {
   };
 }
 
-function extractGuestMessageFields(normalizedTextBody, subject = "", htmlBody = "") {
-  const base = baseExtractFields(normalizedTextBody, subject, htmlBody);
-  const lines = (normalizedTextBody || "")
+function extractGuestMessageBody(text) {
+  const lines = (text || "")
     .split("\n")
     .map((s) => s.trim())
     .filter(Boolean);
 
-  let guestMessage = null;
+  const heading = lines.findIndex(line => /^.+ has sent you a message about your .+$/i.test(line));
+  if (heading < 0) return null;
 
-  if (lines.length >= 2 && /has sent you a message about your/i.test(lines[0])) {
-    const candidate = lines[1];
-    if (
-      candidate &&
-      !/^Reply\s+https?:\/\//i.test(candidate) &&
-      !/^booked by\b/i.test(candidate) &&
-      !/^Trip start:/i.test(candidate) &&
-      !/^Trip end:/i.test(candidate) &&
-      !/^Reservation ID/i.test(candidate)
-    ) {
-      guestMessage = candidate;
-    }
-  }
+  const footer = /^(?:Trip\s*:?$|Trip (?:start|end):|Reservation ID\s*#|booked by\b|View trip details\b|Download the Turo app$|NOTICE: Do not respond)/i;
+  const end = lines.findIndex((line, index) => index > heading && (
+    footer.test(line) ||
+    /^Reply\s*:?\s+(?:<?https?:\/\/|\[https?:\/\/)/i.test(line) ||
+    (/^Reply$/i.test(line) && (!lines[index + 1] || footer.test(lines[index + 1]) ||
+      /^https?:\/\/(?:www\.)?turo\.com\//i.test(lines[index + 1])))
+  ));
+  return lines.slice(heading + 1, end < 0 ? undefined : end).join("\n") || null;
+}
 
+function getGuestMessage(normalizedTextBody, htmlBody) {
+  const text = extractGuestMessageBody(normalizedTextBody);
+  const html = extractGuestMessageBody(htmlToStructuredText(htmlBody));
+  return !text || html?.startsWith(`${text}\n`) ? html : text;
+}
+
+function extractGuestMessageFields(normalizedTextBody, subject = "", htmlBody = "") {
   return {
-    ...base,
-    guestMessage,
+    ...baseExtractFields(normalizedTextBody, subject, htmlBody),
+    guestMessage: getGuestMessage(normalizedTextBody, htmlBody),
   };
 }
 
@@ -1218,6 +1221,32 @@ async function saveMessage(message) {
   return savedMessage;
 }
 
+async function backfillGuestMessageBodies() {
+  await ensureMessageRuntimeSchema();
+  const { rows } = await pool.query(`
+    SELECT id, guest_message, normalized_text_body, html_body
+    FROM messages
+    WHERE message_type = 'guest_message'
+      AND (normalized_text_body IS NOT NULL OR html_body IS NOT NULL)
+      AND strpos(COALESCE(guest_message, ''), chr(10)) = 0
+    ORDER BY id DESC
+    LIMIT 1000
+  `);
+
+  let repaired = 0;
+  for (const row of rows) {
+    const previous = row.guest_message?.trim();
+    const full = getGuestMessage(row.normalized_text_body, row.html_body);
+    if (!full || (previous && !full.startsWith(`${previous}\n`))) continue;
+    const update = await pool.query(`
+      UPDATE messages SET guest_message = $2
+      WHERE id = $1 AND guest_message IS NOT DISTINCT FROM $3
+    `, [row.id, full, row.guest_message]);
+    repaired += update.rowCount;
+  }
+  console.log(`[messages] guest message body backfill | scanned=${rows.length} repaired=${repaired}`);
+}
+
 async function backfillTripLocationsFromStoredMessages() {
   await ensureMessageRuntimeSchema();
   const { rows } = await pool.query(`SELECT id,reservation_id,subject,normalized_text_body,html_body
@@ -1346,6 +1375,7 @@ module.exports.extractTripLocationsFromHtml = (html) =>
       .filter(Boolean)
   );
 module.exports.backfillTripLocationsFromStoredMessages = backfillTripLocationsFromStoredMessages;
+module.exports.backfillGuestMessageBodies = backfillGuestMessageBodies;
 module.exports.backfillCanceledTripAmountsFromStoredMessages =
   backfillCanceledTripAmountsFromStoredMessages;
 

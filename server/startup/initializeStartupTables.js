@@ -56,6 +56,7 @@ const {
 } = require("../services/messageRuntimeSchema");
 const {
   backfillTripLocationsFromStoredMessages,
+  backfillGuestMessageBodies,
   backfillCanceledTripAmountsFromStoredMessages,
 } = require("../services/saveMessage");
 const { ensureTollAuditSchema } = require("../services/tolls/tollAuditService");
@@ -137,6 +138,7 @@ async function initializeStartupTables() {
     "trip location backfill",
     backfillTripLocationsFromStoredMessages()
   );
+  await withStartupEnsureTimeout("guest message body backfill", backfillGuestMessageBodies());
   console.log("[server] backfilling canceled trip financial values");
   await withStartupEnsureTimeout(
     "canceled trip amount backfill",
