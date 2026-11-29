@@ -8,33 +8,21 @@ The existing Actions account can deploy with Docker. Its noninteractive sudo att
 
 Cloudflare is authoritative for `freshcoastgarage.com` (`aragorn.ns.cloudflare.com` and `mary.ns.cloudflare.com`). Create a Cloudflare API token with **Zone → DNS → Edit**, scoped to **Include → Specific zone → freshcoastgarage.com**. Certbot creates and removes the DNS-01 TXT records for both names. Keep the apex and www website records on 1&1/IONOS until the explicit cutover. No TXT delegation or manual challenge records are required.
 
-An administrator can provision the authorization and credential in a single session. Run the following from the Denmark checkout after reviewing `docker/provision-freshcoastgarage.sh`. Replace `DEPLOY_LOGIN` in the sudoers line with the Linux username from the existing GitHub production `DEPLOY_USER` secret.
+In a root SSH session on the droplet, run this single command. It finds the Denmark checkout from the running garage container, so it works from the root home directory.
 
 ```sh
-sudo install -o root -g root -m 0755 docker/provision-freshcoastgarage.sh /usr/local/sbin/freshcoastgarage-provision
-sudo visudo -f /etc/sudoers.d/freshcoastgarage-deploy
+checkout=$(docker ps --filter label=com.docker.compose.service=freshcoastgarage --format '{{.Label "com.docker.compose.project.working_dir"}}') && test -n "$checkout" && bash "$checkout/docker/setup-freshcoastgarage-deploy.sh"
 ```
+
+Enter the Linux username configured as the production `DEPLOY_USER` and paste the Cloudflare token at the hidden prompt. The script keeps any existing valid token, installs the reviewed root-owned helper, validates the sudoers file, and checks the grant as that account. The token stays out of shell history, process arguments, GitHub Actions, and Git.
+
+The generated sudoers file grants only these commands.
 
 ```sudoers
 DEPLOY_LOGIN ALL=(root) NOPASSWD: /usr/local/sbin/freshcoastgarage-provision check, /usr/local/sbin/freshcoastgarage-provision apply, /usr/local/sbin/freshcoastgarage-provision commit, /usr/local/sbin/freshcoastgarage-provision rollback
 ```
 
-Store the token directly on the droplet in the root-only file below. Paste it at the hidden prompt. The value stays out of shell history, process arguments, GitHub Actions, and Git.
-
-```sh
-sudo bash -c '
-  set -eu
-  umask 077
-  install -d -m 0755 /etc/letsencrypt
-  read -rsp "Cloudflare DNS API token: " token
-  printf "\n" >&2
-  test -n "$token"
-  file=/etc/letsencrypt/freshcoastgarage-cloudflare.ini
-  temp=$(mktemp /etc/letsencrypt/.freshcoastgarage-cloudflare.XXXXXX)
-  printf "dns_cloudflare_api_token = %s\n" "$token" >"$temp"
-  mv -T "$temp" "$file"
-'
-```
+After the script reports that preflight passed, rerun the failed GitHub Actions deploy job or push to `main`.
 
 Keep inbound TCP 443 available to the internet through the droplet firewall and any DigitalOcean Cloud Firewall. The deploy tests this from GitHub Actions. The installer checks the credential file and the workflow fails before restarting the apps when permission or the file is missing. If the privileged helper itself needs a future policy or template change, an administrator reviews and replaces the root-owned copy.
 
