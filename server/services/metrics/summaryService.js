@@ -49,6 +49,9 @@ async function fetchTripsInRange(client, startDate, endDate) {
         v.trip_eligible AS vehicle_trip_eligible,
         t.trip_start,
         t.trip_end,
+        t.guest_rating_received,
+        t.status AS trip_status,
+        t.deleted_at,
         t.amount,
         t.fuel_reimbursement_total,
         t.starting_odometer,
@@ -1266,6 +1269,13 @@ async function getSummaryMetrics(rangeKey = "30d") {
 
   try {
     const trips = await fetchTripsInRange(client, startDate, endDate);
+    const canceledStatuses = ['canceled', 'cancelled'];
+    const guestRatingsReceived = trips.filter(trip => {
+      if (!trip.guest_rating_received || trip.deleted_at || trip.canceled_at) return false;
+      if ([trip.trip_status, trip.workflow_stage].some(status => canceledStatuses.includes(status?.toLowerCase()))) return false;
+      const end = new Date(trip.trip_end);
+      return (!startDate || end >= startDate) && end <= endDate;
+    }).length;
     const previousTrips = previousRange.startDate
       ? await fetchTripsInRange(client, previousRange.startDate, previousRange.endDate)
       : [];
@@ -1757,6 +1767,7 @@ for (const charge of matchedTollCharges) {
 
       trip_count_overlapping: tripCountOverlapping,
       trip_count_prorated: roundNumber(tripCountProrated, 2),
+      guest_ratings_received: guestRatingsReceived,
       trip_miles: roundNumber(tripMiles, 1),
       trip_length_distribution: tripLengthDistribution,
 

@@ -33,16 +33,35 @@ async function getReviewMessageReminders(db) {
   }));
 }
 
-async function acknowledgeReviewMessage(db, tripId, tripEnd, actor) {
+function validateReviewTrip(tripId, tripEnd) {
   if (!Number.isSafeInteger(tripId) || tripId <= 0 || !tripEnd || !Number.isFinite(new Date(tripEnd).getTime())) {
     throw Object.assign(new Error('Valid trip ID and scheduled end time required'), { statusCode: 400 });
   }
+  return new Date(tripEnd).toISOString();
+}
+
+async function acknowledgeReviewMessage(db, tripId, tripEnd, actor, sent = false) {
+  const end = validateReviewTrip(tripId, tripEnd);
   const { rowCount } = await db.query(`INSERT INTO app_settings (key, value, updated_at)
-    SELECT $1, jsonb_build_object($2::text, jsonb_build_object('acknowledgedAt', NOW(), 'acknowledgedBy', $3::text)), NOW()
-    FROM trips t WHERE t.id = $4 AND t.trip_end = $5::timestamptz
+    SELECT $1, jsonb_build_object($2::text, jsonb_build_object(
+      'acknowledgedAt', NOW(), 'acknowledgedBy', $3::text, 'resolution', $6::text)), NOW()
+    FROM trips t WHERE t.id = $4 AND t.trip_end = $5::timestamptz AND t.deleted_at IS NULL
     ON CONFLICT (key) DO UPDATE SET value = app_settings.value || EXCLUDED.value, updated_at = NOW()`,
-  [ACK_KEY, reminderKey(tripId), actor || 'dashboard', tripId, new Date(tripEnd).toISOString()]);
+  [ACK_KEY, reminderKey(tripId), actor || 'dashboard', tripId, end, sent ? 'sent' : 'dismissed']);
   if (!rowCount) throw Object.assign(new Error('Trip end time changed. Refresh the queue.'), { statusCode: 409 });
 }
 
-module.exports = { getReviewMessageReminders, acknowledgeReviewMessage };
+async function recordReviewRating(db, tripId, tripEnd) {
+  const end = validateReviewTrip(tripId, tripEnd);
+  const { rowCount } = await db.query(`UPDATE trips
+    SET guest_rating_received = TRUE,
+        guest_rating_received_at = COALESCE(guest_rating_received_at, NOW()),
+        updated_at = CASE WHEN guest_rating_received IS NOT TRUE OR guest_rating_received_at IS NULL
+          THEN NOW() ELSE updated_at END
+    WHERE id = $1 AND trip_end = $2::timestamptz AND deleted_at IS NULL AND canceled_at IS NULL
+      AND LOWER(COALESCE(status, '')) NOT IN ('canceled', 'cancelled')
+      AND LOWER(COALESCE(workflow_stage, '')) NOT IN ('canceled', 'cancelled')`, [tripId, end]);
+  if (!rowCount) throw Object.assign(new Error('This trip changed. Refresh the queue.'), { statusCode: 409 });
+}
+
+module.exports = { getReviewMessageReminders, acknowledgeReviewMessage, recordReviewRating };

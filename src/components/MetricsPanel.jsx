@@ -3959,6 +3959,14 @@ const mileageStats = useMemo(() => {
               />
 
               <MetricCard
+                label="Ratings received"
+                value={summary.guest_ratings_received == null ? "—" : formatNumber(summary.guest_ratings_received)}
+                subtitle={summary.guest_ratings_received == null
+                  ? "Available after the report refreshes"
+                  : "Recorded guest ratings for trips ending in this range"}
+              />
+
+              <MetricCard
                 label="Avg Vehicles Booked / Day"
                 value={formatNumber(avgVehiclesBookedPerDay, 1)}
                 subtitle={`${formatNumber(summary.booked_vehicle_days)} booked days across ${formatNumber(summary.calendar_days)} calendar days`}

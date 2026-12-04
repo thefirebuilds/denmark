@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { getReviewMessageReminders, acknowledgeReviewMessage } = require('../services/trips/reviewMessageReminder');
+const { getReviewMessageReminders, acknowledgeReviewMessage, recordReviewRating } = require('../services/trips/reviewMessageReminder');
 const { renderGuestMessage, saveGuestMessageTemplate } = require('../services/trips/guestMessageTemplates');
 
 test('review reminders use the rating and review window gates and render tenant templates', async () => {
@@ -29,6 +29,27 @@ test('dismissing a review reminder persists by trip and guards against a changed
     return { rowCount: 1 };
   } }, 5, tripEnd);
   await assert.rejects(acknowledgeReviewMessage({ query: async () => ({ rowCount: 0 }) }, 5, tripEnd), { statusCode: 409 });
+});
+
+test('marking sent records a resolution without setting a rating', async () => {
+  await acknowledgeReviewMessage({ query: async (sql, args) => {
+    assert.match(sql, /'resolution', \$6::text/);
+    assert.equal(args[5], 'sent');
+    assert.doesNotMatch(sql, /guest_rating_received/);
+    return { rowCount: 1 };
+  } }, 5, '2026-12-04T18:00:00.000Z', 'operator', true);
+});
+
+test('manually recording a rating preserves the first rating timestamp and validates the trip', async () => {
+  const end = '2026-12-04T18:00:00.000Z';
+  await recordReviewRating({ query: async (sql, args) => {
+    assert.match(sql, /SET guest_rating_received = TRUE/);
+    assert.match(sql, /COALESCE\(guest_rating_received_at, NOW\(\)\)/);
+    assert.match(sql, /WHERE id = \$1 AND trip_end = \$2::timestamptz AND deleted_at IS NULL AND canceled_at IS NULL/);
+    assert.deepEqual(args, [5, end]);
+    return { rowCount: 1 };
+  } }, 5, end);
+  await assert.rejects(recordReviewRating({ query: async () => ({ rowCount: 0 }) }, 5, end), { statusCode: 409 });
 });
 
 test('template edits validate variables and save a single override', async () => {

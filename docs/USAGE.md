@@ -38,7 +38,7 @@ Use the message queue to:
 - mark individual or grouped items read
 - draft, edit, and copy a guest reply, then send it through Turo. AI suggestions require configured OpenAI access. Approved replies can be saved as examples for future suggestions.
 
-The **Guest rating reminder** appears 24 hours after the scheduled end of a started trip when Denmark has no recorded guest rating. Check Turo before sending the draft. The card clears when Denmark detects a rating, you dismiss it, or the 10-day review window ends.
+The **Guest rating reminder** appears 24 hours after the scheduled end of a started trip when Denmark has no recorded guest rating. Check Turo before sending the draft. Choose **Mark as sent** after sending it, or **Rating received** if Turo already shows a rating. The latter updates the trip's rating flag. The card also clears when Denmark detects a rating or the 10-day review window ends.
 
 An admin can edit booking welcomes, return instructions, the day-after check-in, and rating follow-ups in **Settings > Guest Message Templates**. Use **Insert variable** to add the guest name, vehicle, reservation ID, or location details at the cursor. Saved changes apply to new drafts and queue drafts without local edits.
 
@@ -116,6 +116,7 @@ Metrics help with:
 - toll matching
 - off-trip/unallocated miles
 - business settings and vehicle profiles
+- **Ratings received** counts recorded guest ratings for trips ending in the selected range, including ratings recorded manually. The count updates with the saved summary report.
 - monthly profit/loss comparisons, capital recovery, and Revenue vs. Total Spend
 
 Under **Revenue vs. Total Spend**, change the history range to inspect the Daily Spend Gap. The High and Low markers show exact dollar amounts for the visible range. The payoff outlook projects from recent net pace. [Saved reports](saved-metrics.md) can take time to calculate or refresh.

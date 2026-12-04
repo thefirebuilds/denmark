@@ -4161,6 +4161,7 @@ async function handleExportGuestInspectionSheet(message) {
 
                 {['return_message_required', 'booking_message_required', 'review_message_required'].includes(message.type) && <ReturnMessageDraft
                   message={message} replyUrl={buildReplyUrl(message)} onDismiss={() => {
+                    rememberResolvedMessages([message.id]);
                     messagesRef.current = messagesRef.current.filter(item => item.id !== message.id);
                     setMessages(previous => previous.filter(item => item.id !== message.id));
                     invalidateLiveQueueCache();

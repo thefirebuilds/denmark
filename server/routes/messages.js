@@ -1,5 +1,6 @@
 const { getBookingMessageReminders, acknowledgeBookingMessage } = require('../services/trips/bookingMessageReminder');
-const { getReviewMessageReminders, acknowledgeReviewMessage } = require('../services/trips/reviewMessageReminder');
+const { getReviewMessageReminders, acknowledgeReviewMessage, recordReviewRating } = require('../services/trips/reviewMessageReminder');
+const { requirePermission } = require('../auth/middleware');
 const { defaults: guestTemplateDefaults, loadGuestMessageTemplates } = require('../services/trips/guestMessageTemplates');
 const { mapCheckInNotice } = require('../services/trips/checkInNotice');
 const { POLICY_SQL, QUIET_HOURS } = require('../services/tolls/settlementWindow');
@@ -4873,11 +4874,22 @@ router.patch('/booking-message/:tripId/ack', async (req, res) => {
 
 router.patch('/review-message/:tripId/ack', async (req, res) => {
   try {
-    await acknowledgeReviewMessage(db, Number(req.params.tripId), req.body?.tripEnd, req.auth?.email || req.auth?.userId?.toString());
+    await acknowledgeReviewMessage(db, Number(req.params.tripId), req.body?.tripEnd,
+      req.auth?.email || req.auth?.userId?.toString(), req.body?.sent === true);
     invalidateMessageCaches();
     res.json({ ok: true });
   } catch (error) {
     res.status(error.statusCode || 500).json({ error: error.statusCode ? error.message : 'Could not dismiss review reminder' });
+  }
+});
+
+router.patch('/review-message/:tripId/rating-received', requirePermission('trips.write'), async (req, res) => {
+  try {
+    await recordReviewRating(db, Number(req.params.tripId), req.body?.tripEnd);
+    invalidateMessageCaches();
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(error.statusCode || 500).json({ error: error.statusCode ? error.message : 'Could not record the guest rating' });
   }
 });
 

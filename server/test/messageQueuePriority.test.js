@@ -116,6 +116,7 @@ test('fast queue returns guest and booking details while its diagnostic query is
     console: { log() {}, warn() {}, error: (...args) => assert.fail(args.join(' ')) },
     require: name => {
       if (name === 'express') return { Router: () => router };
+      if (name === '../auth/middleware') return require('../auth/middleware');
       if (name === '../db') return db;
       if (name.endsWith('/bankingReconciliationNotice')) return { onBankingReconciliationNoticeChanged() {} };
       if (name.endsWith('/tripUpdateEvents')) return { onTripUpdated() {} };
