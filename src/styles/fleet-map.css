@@ -92,7 +92,15 @@
   gap: 14px;
 }
 
+.fleet-map-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
 .fleet-map-canvas {
+  flex: 1;
   min-height: 520px;
   overflow: hidden;
   border: 1px solid rgba(42, 57, 93, 0.85);
@@ -157,6 +165,16 @@
 .fleet-map-trip-card strong {
   color: #bfdbfe;
   font-size: 0.82rem;
+}
+
+.fleet-map-trip-card select {
+  max-width: 100%;
+  padding: 6px 8px;
+  border: 1px solid #365173;
+  border-radius: 8px;
+  background: #172640;
+  color: #dbeafe;
+  font: inherit;
 }
 
 .fleet-map-trip-card a {

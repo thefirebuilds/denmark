@@ -181,9 +181,10 @@ docker compose up -d --force-recreate app
 
 ## Backup And Restore
 
-In the app, use Settings > Maintenance > Database to:
+In the app, use **Settings > Backup & Restore** to:
 
 - create a tenant `.dump` backup
+- create or download a [saved backup](weekly-database-backups.md)
 - stage a restore from a public URL such as a Google Drive share link
 - validate the dump
 - restore after typing `RESTORE`

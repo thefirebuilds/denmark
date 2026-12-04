@@ -64,6 +64,7 @@ export default function useFleetTripPath(tripId, refreshKey) {
 
   return {
     ...geometry,
+    activities,
     count: activities.length,
     index,
     fullTrip,

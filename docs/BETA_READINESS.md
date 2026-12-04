@@ -6,16 +6,7 @@ This review assumes Denmark is offered as a fully managed tenant pod, not as a s
 
 Denmark is close to useful beta, but not yet low-touch beta.
 
-The app has real operator value today: dispatch, messages, fleet status, maintenance, telemetry, trip ledger, toll/expense review, and backup/restore. The biggest beta risk is not core usefulness. The biggest risk is setup complexity and unclear configuration ownership.
-
-For a less technical tenant, the product needs:
-
-1. A guided first-run path.
-2. Better distinction between required setup and optional integrations.
-3. Fewer credentials hidden in `.env`.
-4. Tenant/user management.
-5. Clear integration health and disable switches.
-6. Backup/restore confidence checks.
+The [README feature inventory](../README.md#what-denmark-does) describes what ships. The remaining beta risk is setup complexity, uneven integration health reporting, and recovery validation.
 
 ## 1. Deployment And Standup
 
@@ -31,26 +22,15 @@ For a less technical tenant, the product needs:
 ### Gaps
 
 - `.env` still carries too many tenant-facing integration settings.
-- First install does not create a browser-based setup wizard.
+- The in-app Setup Checklist requires a running tenant and a signed-in owner. VM provisioning and initial identity-provider setup still happen outside the app.
 - `DEPLOY.md`, README, and settings UI have overlapping instructions.
 - Some deployment settings are truly runtime secrets, while others are business preferences and should be editable in Settings.
 - Reverse proxy and Google OAuth redirect setup still require operator knowledge.
-- There is no "tenant readiness" screen that says what is missing.
 
 ### Highest-Leverage Fixes
 
-- Add a `/setup` or Settings landing checklist with:
-  - Public URL configured
-  - Owner user present
-  - Fleet has at least one active vehicle
-  - IMAP configured or intentionally skipped
-  - Backup tested
-  - Calendar enabled/disabled
-  - SMS enabled/disabled
-  - Android bridge enabled/disabled
-  - DIMO/Bouncie configured/skipped
-- Move these from `.env` to tenant settings where practical:
-  - IMAP connection
+- Validate the existing Setup Checklist on a fresh tenant and verify that each status points operators to the right next action.
+- Review which settings can move from `.env` where practical:
   - Bouncie credentials/reconnect
   - DIMO credentials/share target
   - Google Calendar sync enablement and reconnect status already partly exists; continue polishing
@@ -72,14 +52,12 @@ For a less technical tenant, the product needs:
 2. `.env` contains `AUTH_OWNER_EMAILS`.
 3. User signs in through Google/OIDC.
 4. App records the authenticated user.
-5. The owner configures fleet/settings.
+5. The owner follows **Settings > Setup Checklist**, configures the fleet and integrations, and uses **Users & Access** to invite additional users by email and assign roles.
 
 ### Gaps
 
-- No user invite/admin panel.
-- No role management UI.
-- No clear first-run wizard.
-- No clear "safe local/test tenant" mode from inside the app.
+- Verify the invite claim and role permissions with representative owner, operator, viewer, and family users.
+- Verify that test tenants can keep optional background jobs and outbound integrations disabled throughout setup.
 - Owner must understand Google Cloud redirect URIs.
 
 ### Recommended Beta User Model
@@ -88,14 +66,7 @@ For the first beta:
 
 - Managed operator provisions tenant and first owner.
 - Owner signs in with Google.
-- Owner configures fleet and integrations with guided checklist.
-- Additional users are added by managed support or a simple Settings > Users panel.
-
-Minimal roles:
-
-- Owner: settings, users, backup/restore, integrations
-- Operator: trips, messages, maintenance, fleet edits
-- Viewer: read-only dashboards and trip ledger
+- Owner configures fleet and integrations with the Setup Checklist and invites users from Settings > Users & Access.
 
 ## 3. Integrations And Immediate Value
 
@@ -123,8 +94,8 @@ These likely provide the greatest "wow, this saves time" value:
 
 ### Usability Gaps
 
-- Integrations need status cards: Not configured, Connected, Needs attention, Disabled.
-- Every scheduler-driven integration needs an obvious enabled/disabled switch.
+- Test whether existing integration switches cover the jobs and outbound actions a test tenant needs to disable.
+- Make connection, disabled, and failure states consistent across integrations.
 - Calendar cleanup/removal needs more confidence before beta because duplicate events damage trust quickly.
 - Messages "mark all as read" and recurring alert reappearance should be hardened before beta.
 - Maintenance todos should consistently expand to show notes/blockers/status/reassign.
@@ -132,34 +103,7 @@ These likely provide the greatest "wow, this saves time" value:
 
 ## 4. Settings Organization
 
-### Current Sections
-
-- Dispatch
-- Authentication
-- Fleet
-- Locations
-- Expenses
-- Marketplace
-- Website
-- Maintenance
-- Logs
-- Integrations
-
-### Suggested Beta Organization
-
-- Setup Checklist
-- Users & Access
-- Fleet
-- Trips & Dispatch
-- Messages & Inbox
-- Maintenance
-- Locations
-- Alerts
-- Integrations
-- Backup & Restore
-- Advanced / Logs
-
-Rationale: a less technical user does not think "Maintenance contains database backup, telemetry debug, Android alerts, and SMS settings." Those should be easier to find.
+Settings now separates Setup Checklist, Users & Access, Messages & Inbox, Alerts, Integrations, Backup & Restore, and Advanced / Logs. Verify that operators can locate provider settings, understand connection failures, and recover without a runbook for common cases. The [Usage Guide](USAGE.md#settings) lists the current navigation.
 
 ## 5. Data And Trust
 
@@ -168,6 +112,7 @@ Rationale: a less technical user does not think "Maintenance contains database b
 - Empty database bootstrap now exists.
 - Restore validation exists.
 - Backup summaries expose row counts.
+- Scheduled and on-demand saved backups retain one validated archive on the host.
 - Trip ledger is gaining audit context.
 - Manual odometer edits remain authoritative.
 
@@ -205,16 +150,11 @@ Before onboarding a nontechnical beta tenant:
 
 ## Recommended Next Implementation Order
 
-1. Setup Checklist panel.
-2. Users & Access panel.
-3. IMAP settings panel with test connection.
-4. Integration status cards and global per-integration enable switches.
-5. Backup restore post-restore count verification.
-6. Calendar dedupe/removal hardening.
-7. Settings reorganization.
-8. Marketplace utility tenant URL packaging.
-9. Bouncie/DIMO guided setup.
-10. Operator handbook for common support cases.
+1. Run the fresh-tenant checklist, including sign-in, invitation, role permissions, and IMAP intake.
+2. Verify optional integration defaults and improve connection and recovery guidance.
+3. Exercise off-host backup retention and verify source-versus-restored counts.
+4. Validate calendar dedupe and removal, recurring alert read states, and workload behavior.
+5. Improve Marketplace tenant URL packaging and Bouncie/DIMO setup guidance.
 
 ## Beta Positioning
 

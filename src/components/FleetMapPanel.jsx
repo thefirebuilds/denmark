@@ -692,6 +692,7 @@ function FleetTripPathFocus({ tripPath, focusKey }) {
     const fit = JSON.stringify([focusKey, viewKey]);
     if (lastFit.current === fit) return;
     lastFit.current = fit;
+    map.invalidateSize();
     map.fitBounds(positions.flat(), { padding: [32, 32], maxZoom: 14 });
   }, [map, focusKey, viewKey, positions, startPoint]);
 
@@ -699,7 +700,7 @@ function FleetTripPathFocus({ tripPath, focusKey }) {
 }
 
 function FleetTripPathControls({ tripPath }) {
-  const { count, index, fullTrip, latest, startPoint, endPoint, loading, error, truncated, select } = tripPath;
+  const { activities, count, index, fullTrip, latest, startPoint, endPoint, loading, error, truncated, select } = tripPath;
 
   return (
     <section className="fleet-map-trip-card" aria-label="Current trip GPS path">
@@ -707,10 +708,24 @@ function FleetTripPathControls({ tripPath }) {
       {count > 0 && (
         <>
           <div className="trip-path-pagination" role="group" aria-label="Trip GPS activities">
-            <button type="button" onClick={() => select("all")} aria-pressed={fullTrip}>Full trip</button>
-            <button type="button" onClick={() => select("latest")} aria-pressed={latest}>Latest activity</button>
-            <button type="button" onClick={() => select(index - 1)} disabled={fullTrip || index <= 0}>Previous</button>
-            <button type="button" onClick={() => select(index + 1 === count - 1 ? "latest" : index + 1)} disabled={fullTrip || index >= count - 1}>Next</button>
+            <select
+              aria-label="Trip activity"
+              value={fullTrip ? "all" : latest ? "latest" : index}
+              onChange={(event) => {
+                const { value } = event.target;
+                select(value === "all" || value === "latest" ? value : Number(value));
+              }}
+            >
+              <option value="latest">Latest activity</option>
+              <option value="all">Full trip</option>
+              {activities.slice(0, -1).map((activity, activityIndex) => (
+                <option key={activity[0].id} value={activityIndex}>
+                  {formatDateTime(activity[0].seenAt)}
+                </option>
+              ))}
+            </select>
+            <button type="button" onClick={() => select(index - 1)} disabled={fullTrip || index <= 0}>Previous activity</button>
+            <button type="button" onClick={() => select(index + 1 === count - 1 ? "latest" : index + 1)} disabled={fullTrip || index >= count - 1}>Next activity</button>
           </div>
           <span aria-live="polite">
             {fullTrip
@@ -761,6 +776,12 @@ function FleetReturnEstimate({ vehicle, progress }) {
 function MapFocus({ vehicle, locations, namedLocations, includeNamedLocations, focusKey }) {
   const map = useMap();
   const lastFocusKeyRef = useRef(null);
+
+  useEffect(() => {
+    const observer = new ResizeObserver(() => map.invalidateSize());
+    observer.observe(map.getContainer());
+    return () => observer.disconnect();
+  }, [map]);
 
   useEffect(() => {
     if (lastFocusKeyRef.current === focusKey) return;
@@ -1128,7 +1149,9 @@ export default function FleetMapPanel({ focusVehicleId = null }) {
         </div>
       ) : (
         <div className="fleet-map-layout">
-          <div className="fleet-map-canvas" aria-label="Last known locations">
+          <div className="fleet-map-main">
+            {tripId ? <FleetTripPathControls tripPath={tripPath} /> : null}
+          <div className="fleet-map-canvas" aria-label="Last known locations and trip path">
             <MapContainer
               center={center}
               zoom={11}
@@ -1307,6 +1330,7 @@ export default function FleetMapPanel({ focusVehicleId = null }) {
               })}
             </MapContainer>
           </div>
+          </div>
 
           <aside className="fleet-map-list" aria-label="Vehicle locations">
             <button
@@ -1327,7 +1351,6 @@ export default function FleetMapPanel({ focusVehicleId = null }) {
             {selectedReturnProgress && (
               <FleetReturnEstimate vehicle={selectedVehicle} progress={selectedReturnProgress} />
             )}
-            {tripId ? <FleetTripPathControls tripPath={tripPath} /> : null}
             {selectedVehicle ? (
               <div
                 className={`fleet-map-heatmap-card ${

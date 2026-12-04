@@ -970,7 +970,37 @@ body {
   line-height: 1.45;
 }
 .message-backup-body { overflow-wrap: anywhere; }
-.message-guest-body { white-space: pre-wrap; overflow-wrap: anywhere; }
+.message-guest-body,
+.message-guest-thread {
+  display: grid;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+
+.message-guest-text {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: rgba(148, 163, 184, 0.1);
+  white-space: pre-line;
+}
+
+.message-guest-trip-details {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr));
+  gap: 8px 12px;
+  margin: 0;
+}
+
+.message-guest-trip-details dt {
+  color: var(--muted);
+  font-size: 0.78rem;
+}
+
+.message-guest-trip-details dd {
+  margin: 2px 0 0;
+  font-weight: 600;
+}
 
 .message-booking-task {
   border: 1px solid rgba(96, 165, 250, 0.42);

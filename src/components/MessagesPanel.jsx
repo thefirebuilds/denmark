@@ -9,6 +9,8 @@
 
 import { Fragment, useEffect, useRef, useState } from "react";
 import GuestReplyComposer from "./GuestReplyComposer";
+import GuestMessageBody from "./GuestMessageBody";
+import { splitGuestMessage } from "../utils/guestMessageDisplay";
 import ReturnMessageDraft from "./ReturnMessageDraft";
 import { getBookingContext } from "../../shared/bookingContext.mjs";
 import { toPng } from "html-to-image";
@@ -1432,11 +1434,12 @@ function buildGuestReplySuggestionPayload(message) {
   const guestMessages = Array.isArray(message?.guest_messages)
     ? message.guest_messages
     : [];
-  const latestMessage =
+  const latestMessage = splitGuestMessage(
     message?.latest_guest_message ||
     message?.guest_message ||
     guestMessages[guestMessages.length - 1]?.guest_message ||
-    "";
+    ""
+  ).text;
 
   return {
     messageId: message?.id || message?.messageId || null,
@@ -1459,7 +1462,7 @@ function buildGuestReplySuggestionPayload(message) {
       ? guestMessages.map((guestMessage) => ({
           timestamp: guestMessage.timestamp,
           subject: guestMessage.subject,
-          text: guestMessage.guest_message || guestMessage.subject || "",
+          text: splitGuestMessage(guestMessage.guest_message || guestMessage.subject || "").text,
         }))
       : [
           {
@@ -3761,8 +3764,14 @@ async function handleExportGuestInspectionSheet(message) {
                   </div>
                 </div>
 
-                {!isDailyBriefDismissed && (
-                  <div className={`message-body ${['database_backup_ready','database_backup_failed'].includes(message.type || message.message_type) ? 'message-backup-body' : ''} ${['guest_message', 'guest_message_thread'].includes(message.type || message.message_type) ? 'message-guest-body' : ''}`}>{buildMessageBody(message)}</div>
+                {!isDailyBriefDismissed && (!canReviewGuestThread || !message.guest_messages?.length) && (
+                  <div className={`message-body ${['database_backup_ready','database_backup_failed'].includes(message.type || message.message_type) ? 'message-backup-body' : ''}`}>
+                    {queueTopic.id === "guest_messages"
+                      ? <GuestMessageBody body={canReviewGuestThread
+                        ? message.latest_guest_message || message.guest_message || buildMessageBody(message)
+                        : buildMessageBody(message)} />
+                      : buildMessageBody(message)}
+                  </div>
                 )}
                 {(message.type || message.message_type) === 'database_backup_ready' && <div className="message-actions">
                   <a className="message-action" href={`${API_BASE}/api/database/backup/weekly/download`} download onClick={event => event.stopPropagation()}>Download latest database backup</a>
@@ -4093,7 +4102,7 @@ async function handleExportGuestInspectionSheet(message) {
                   </div>
                 )}
 
-                {canReviewGuestThread && (
+                {canReviewGuestThread && Boolean(message.guest_messages?.length) && (
                   <div className="message-booking-task">
                     <div className="message-booking-title">
                       Guest conversation
@@ -4101,22 +4110,18 @@ async function handleExportGuestInspectionSheet(message) {
                         {Number(message.guest_message_count || 0)} unread
                       </span>
                     </div>
-                    <div className="message-maintenance-list">
+                    <div className="message-guest-thread">
                       {(message.guest_messages || []).map((guestMessage) => (
                         <div
                           key={guestMessage.id}
-                          className="message-maintenance-item"
+                          className="message-guest-thread"
                         >
-                          <div>
-                            <strong>
-                              {formatTimeAgo(guestMessage.timestamp)}
-                            </strong>
-                            <span className="message-guest-body">
-                              {guestMessage.guest_message ||
-                                guestMessage.subject ||
-                                "Guest message"}
-                            </span>
+                          <div className="message-time">
+                            {formatTimeAgo(guestMessage.timestamp)}
                           </div>
+                          <GuestMessageBody body={guestMessage.guest_message ||
+                            guestMessage.subject ||
+                            "Guest message"} />
                         </div>
                       ))}
                     </div>

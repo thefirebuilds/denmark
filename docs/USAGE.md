@@ -36,6 +36,7 @@ Use the message queue to:
 - convert notes/issues into maintenance todos
 - resolve maintenance notices
 - mark individual or grouped items read
+- draft, edit, and copy a guest reply, then send it through Turo. AI suggestions require configured OpenAI access. Approved replies can be saved as examples for future suggestions.
 
 If unread items reappear after being marked read, that is usually a matching/deduplication bug or an item being recreated by an interval job.
 
@@ -62,7 +63,9 @@ Fleet Map shows:
 - location labels
 - telemetry freshness
 - cars inside named locations
-- recent trip pathing when available
+- recent activity and previous recorded paths for a selected vehicle's active trip
+
+Select a vehicle to open its latest recorded activity. Above the map, choose a dated activity, use **Previous activity** or **Next activity**, or select **Full trip** for all loaded paths. The map loads up to the latest 5,000 GPS snapshots attributed to that trip.
 
 If labels overlap or a location appears wrong, check Settings > Locations first.
 
@@ -95,6 +98,7 @@ Trip Ledger is for historical review and reconciliation:
 - DIMO OBD odometer suggestion when available
 - GPS/path mini-map
 - trip audit notes
+- [telemetry review and export](trip-telemetry-review.md) with stored snapshots, signals, and DIMO incident records where available
 
 Manual odometer corrections are authoritative. DIMO OBD values are strong suggestions when the vehicle reliably reports them. GPS estimate is a fallback.
 
@@ -108,6 +112,9 @@ Metrics help with:
 - toll matching
 - off-trip/unallocated miles
 - business settings and vehicle profiles
+- monthly profit/loss comparisons, capital recovery, and Revenue vs. Total Spend
+
+Under **Revenue vs. Total Spend**, change the history range to inspect the Daily Spend Gap. The High and Low markers show exact dollar amounts for the visible range. The payoff outlook projects from recent net pace. [Saved reports](saved-metrics.md) can take time to calculate or refresh.
 
 Unallocated miles should be understood as:
 
@@ -119,24 +126,15 @@ When available, OBD suggestions can help explain gaps but should not override ma
 
 ## Settings
 
-Current settings sections:
-
-- Dispatch - queue ordering and visible buckets
-- Authentication - public URL and OAuth redirects
-- Fleet - vehicle identity and telemetry identifiers
-- Locations - named geofence circles
-- Expenses - categories
-- Marketplace - listing defaults and screening
-- Website - public availability export
-- Maintenance - alerts, database backup/restore, telemetry debug
-- Logs - server log tail
-- Integrations - Google Calendar, Plaid, Mercury, DIMO status
-
-Beta usability gap: these sections work, but they need a first-run checklist and clearer "required / optional / not configured" status.
+- **Setup Checklist** and **Users & Access** cover tenant readiness, invites, and roles.
+- **Authentication**, **Messages & Inbox**, **Alerts**, and **Integrations** cover OAuth, IMAP intake, the notification bridge, SMS, and provider connections.
+- **Fleet**, **Trips & Dispatch**, **Maintenance**, and **Locations** cover vehicles, queue ordering, maintenance, telemetry, and geofences.
+- **Expenses**, **Marketplace**, **Website**, and **AI Prompts** cover categories, listing screening, public availability, and AI configuration.
+- **Backup & Restore** and **Advanced / Logs** cover data recovery and server logs.
 
 ## Backup And Restore
 
-Use Settings > Maintenance > Database.
+Use **Settings > Backup & Restore**. Database administrators can download an immediate export, create a saved backup in the background, or download the latest [scheduled or on-demand saved backup](weekly-database-backups.md).
 
 Recommended habit:
 

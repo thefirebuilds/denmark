@@ -102,9 +102,20 @@ export default function FleetTrendChart({ title, subtitle, definition, points = 
           })}
           {ticks.map(i => <text key={i} x={x(i)} y={214} textAnchor={i === 0 ? 'start' : i === points.length - 1 ? 'end' : 'middle'}>{new Date(`${String(points[i].label).slice(0,10)}T12:00:00`).toLocaleDateString('en', { month: 'short', ...(points.length < 60 || i === points.length - 1 ? { day: 'numeric' } : {}) })}</text>)}
           {selected && <g><line x1={x(active)} x2={x(active)} y1={top} y2={bottom} className="fleet-trend__cursor"/>{series.map(s => selected[s.key] == null ? null : <circle key={s.key} cx={x(active)} cy={y(selected[s.key])} r="3.5" fill={s.color} stroke="#111d32" strokeWidth="2"/>)}</g>}
-          {extrema.map(({ index, value, series: s, label }) => (
-            <circle key={`${s.key}-${label}`} cx={x(index)} cy={y(value)} r="5" fill={s.color} stroke="#f1f5f9" strokeWidth="1.5" />
-          ))}
+          {extrema.map(({ index, value, series: s, label }) => {
+            const markerX = x(index);
+            const markerY = y(value);
+            const anchor = markerX < (left + right) / 2 ? 'start' : 'end';
+            const labelY = label === 'Low' ? markerY + 15 : markerY - 9;
+            return (
+              <g key={`${s.key}-${label}`} pointerEvents="none">
+                <circle cx={markerX} cy={markerY} r="5" fill={s.color} stroke="#f1f5f9" strokeWidth="1.5" />
+                <text className="fleet-trend__extremum-label" x={markerX} y={labelY} textAnchor={anchor}>
+                  {label} {s.format(value)}
+                </text>
+              </g>
+            );
+          })}
         </svg>
         {selected && <div className="fleet-trend__tooltip" role="tooltip" style={{ left: Math.max(0, Math.min(width - Math.min(240, width), x(active) - 120)) }}>
           <span>{dateLabel(selected.label)}</span>{series.map(s => <strong key={s.key} style={{ color: s.color }}>{s.label} <b>{selected[s.key] == null ? 'No data' : s.format(selected[s.key])}</b></strong>)}{showAverage && series.map((s, si) => <small key={s.key}>{series.length > 1 ? s.label + ' ' : ''}{averageLabel}: {averages[si][active] == null ? 'No data' : s.format(averages[si][active])}</small>)}{detail && <small>{detail(selected)}</small>}

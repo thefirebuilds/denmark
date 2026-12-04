@@ -14,6 +14,7 @@
 .fleet-trend__plot { position:relative; border-radius:8px; outline-offset:5px; }
 .fleet-trend__plot svg { width:100%; display:block; overflow:visible; }
 .fleet-trend__plot text { fill:#a7b6cd; font-size:10px; font-family:inherit; }
+.fleet-trend__plot .fleet-trend__extremum-label { fill:#f1f5f9; font-size:11px; font-weight:700; paint-order:stroke; stroke:#111d32; stroke-width:4px; stroke-linejoin:round; }
 .fleet-trend__grid { stroke:#a4bad31c; stroke-width:1; }
 .fleet-trend__cursor { stroke:#c4d7ef55; stroke-dasharray:3 4; }
 .fleet-trend__tooltip { box-sizing:border-box; position:absolute; top:0; width:240px; max-width:100%; pointer-events:none; padding:12px 14px; background:#1b2942f5; border:1px solid #8bacc544; border-radius:12px; box-shadow:0 8px 28px #0004; font-size:12px; }
