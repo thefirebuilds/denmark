@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { interpolateGuestMessage } from '../../shared/renderGuestMessage.mjs';
 const base = `${import.meta.env.VITE_API_BASE_URL || ''}/api/messages`;
 async function request(path, method = 'GET', body) {
   const response = await fetch(`${base}/${path}`, {
@@ -8,18 +9,6 @@ async function request(path, method = 'GET', body) {
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || 'Request failed');
   return data;
-}
-
-function buildDayAfterTripStartReply({ guestName, vehicleName }) {
-  const firstName = guestName?.trim().split(/\s+/)[0] || 'there';
-  const vehicle = vehicleName?.trim() || 'the car';
-
-  return `Hi ${firstName},
-
-I hope you’re enjoying your time in Texas so far! Let me know if there are any concerns or questions with ${vehicle}. I want to be sure you have a five-star experience with Fresh Coast Garage.
-
--Blake
-Fresh Coast Garage`;
 }
 
 export default function GuestReplyComposer({ messageKey, context }) {
@@ -51,11 +40,17 @@ export default function GuestReplyComposer({ messageKey, context }) {
         const data = await request('guest-reply-suggestion', 'POST', { ...context, category, guidance });
         setReply(data.suggestion);
       })}>{busy ? 'Working…' : reply ? 'Regenerate reply' : 'Suggest reply'}</button>
-      <button type="button" className="message-action" disabled={busy} onClick={() => {
-        setReply(buildDayAfterTripStartReply(context));
+      <button type="button" className="message-action" disabled={busy} onClick={() => run(async () => {
+        const { text } = await request('guest-message-templates/day-after-check-in');
+        setReply(interpolateGuestMessage(text, {
+          guest_name: context.guestName,
+          vehicle_name: context.vehicleName,
+          reservation_id: context.reservationId,
+          pickup_location: context.trip?.pickupLocation,
+          return_location: context.trip?.returnLocation,
+        }));
         setCategory('Day-after trip check-in');
-        setNotice('');
-      }}>Use day-after trip check-in template</button>
+      })}>Use day-after trip check-in template</button>
       <label>Reply — edit or write your own
         <textarea rows={6} maxLength={6000} value={reply} onChange={event => setReply(event.target.value)} />
       </label>

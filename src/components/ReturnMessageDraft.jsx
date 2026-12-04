@@ -2,17 +2,21 @@ import { useEffect, useState } from 'react';
 
 export default function ReturnMessageDraft({ message, replyUrl, onDismiss }) {
   const isBooking = message.type === 'booking_message_required';
-  const initialDraft = isBooking ? message.booking_message_draft : message.return_message_draft;
-  const [draft, setDraft] = useState(initialDraft || '');
+  const isReview = message.type === 'review_message_required';
+  const kind = isBooking ? 'booking' : isReview ? 'review' : 'return';
+  const initialDraft = message[`${kind}_message_draft`] || '';
+  const [editedDraft, setDraft] = useState(null);
+  const draft = editedDraft ?? initialDraft;
+  const title = isBooking ? 'Booking welcome' : isReview ? 'Guest rating reminder' : 'Return instructions';
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
-  useEffect(() => { setDraft(initialDraft || ''); setNotice(''); }, [message.id]);
+  useEffect(() => { setDraft(null); setNotice(''); }, [message.id]);
 
   async function dismiss() {
     setBusy(true);
     setNotice('');
     try {
-      const response = await fetch(`${import.meta.env.VITE_API_BASE_URL || ''}/api/messages/${isBooking ? 'booking-message' : 'return-message'}/${message.trip_id}/ack`, {
+      const response = await fetch(`${import.meta.env.VITE_API_BASE_URL || ''}/api/messages/${kind}-message/${message.trip_id}/ack`, {
         method: 'PATCH', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(isBooking ? { tripStart: message.trip_start } : { tripEnd: message.trip_end }),
       });
@@ -24,10 +28,11 @@ export default function ReturnMessageDraft({ message, replyUrl, onDismiss }) {
   }
 
   return <div className="message-booking-task message-draft-reminder" onClick={event => event.stopPropagation()}>
-    <div className="message-booking-title">{isBooking ? 'Guest booking welcome' : 'Guest return message'}</div>
-    <p>Review and copy this draft, then send it in the guest conversation.</p>
-    <label htmlFor={`return-draft-${message.trip_id}`}>{isBooking ? 'Booking welcome' : 'Return instructions'}</label>
-    <textarea id={`return-draft-${message.trip_id}`} rows={14} value={draft}
+    <p>{isReview
+      ? 'Denmark has not detected a guest rating. Confirm the trip has ended and check Turo before sending.'
+      : 'Review and copy this draft, then send it in the guest conversation.'}</p>
+    <label htmlFor={`${kind}-draft-${message.trip_id}`}>{title}</label>
+    <textarea id={`${kind}-draft-${message.trip_id}`} rows={isReview ? 9 : 14} value={draft}
       style={{ width: '100%', boxSizing: 'border-box' }}
       onChange={event => setDraft(event.target.value)} />
     <div className="message-inline-actions">

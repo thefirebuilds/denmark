@@ -92,6 +92,9 @@ test('fast queue returns guest and booking details while its diagnostic query is
   let finishDiagnostic;
   let diagnosticCalls = 0;
   const db = { query: async sql => {
+    if (sql.includes('t.guest_rating_received IS NOT TRUE')) {
+      return { rows: [{ trip_id: 11, reservation_id: 123, guest_name: 'Jade', vehicle_name: 'Winnie' }] };
+    }
     if (sql.includes('SELECT DISTINCT ON (s.service_name)') && sql.includes('first_seen')) {
       diagnosticCalls++;
       return new Promise(resolve => { finishDiagnostic = resolve; });
@@ -119,6 +122,7 @@ test('fast queue returns guest and booking details while its diagnostic query is
       if (name.endsWith('/bridgeAlertSettings')) return { getBridgeAlertSettings: async () => ({ enabled: false }) };
       if (name.endsWith('/returnMessageReminder')) return { getReturnMessageReminders: async () => [] };
       if (name.endsWith('/bookingMessageReminder')) return { getBookingMessageReminders: async () => [] };
+      if (name.endsWith('/reviewMessageReminder')) return require('../services/trips/reviewMessageReminder');
       if (name.endsWith('/reimbursementStatus')) return require('../services/reimbursementStatus');
       if (name.endsWith('/saveMessage')) return { extractTripLocationsFromText(text) {
         assert.match(text, /^Location\n/);
@@ -134,6 +138,7 @@ test('fast queue returns guest and booking details while its diagnostic query is
   await routes.get('get:/')({ query: { fast: '1', debug: '1', limit: '25' } }, response);
   assert.ok(payload.items.some(item => item.id === 1));
   assert.equal(payload.items.find(item => item.id === 2)?.pickup_location, '135 Fletcher Bend, Buda, TX');
+  assert.match(payload.items.find(item => item.type === 'review_message_required')?.review_message_draft, /^Hi Jade,/);
   await flush();
   assert.equal(diagnosticCalls, 1);
   assert.equal(payload.diagnostics.checkedAt, null);

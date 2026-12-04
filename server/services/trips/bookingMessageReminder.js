@@ -1,44 +1,12 @@
+const { TEMPLATE_KEY, renderGuestMessage } = require("./guestMessageTemplates");
 const ACK_KEY = 'messages.bookingMessageAcknowledgements';
 function reminderKey(tripId, tripStart) {
   return `booking-message:${tripId}:${new Date(tripStart).toISOString()}`;
 }
 function buildBookingMessage(row) {
-  const guest = String(row.guest_name || '').trim().split(/\s+/)[0] || 'there';
-  const vehicle = row.vehicle_nickname || row.vehicle_name || 'the car';
   const airport = /parking spot\s*-?\s*west|\bairport\b|\baus\b|1600\s+(?:e\.?|east)\s+(?:hwy|highway)\s*71/i.test(String(row.pickup_location || ''));
-  if (airport) return { template: 'airport', text: `Hi ${guest},
-
-Thanks for booking with Fresh Coast Garage! ${vehicle} will be ready for you before your trip time at the Austin Airport:
-
-The Parking Spot - West,
-1600 E Highway 71,
-Austin, TX 78742
-
-From the main terminal shuttle stop you can take The Parking Spot - West shuttle directly to the car. Look for the yellow bus with black polka dots. If there are any issues at all you can contact the shuttle at (512) 385-9343. We'll leave a lockbox on the car for you to pickup at your convenience when your trip starts.
-
-When you leave the lot, follow the blue signs so the gates will open automatically. You'll return ${vehicle} at the end of your trip to the same parking lot and take the shuttle back to the terminal. There is no cost for my guests to park at or leave this lot!
-
-You'll find a Houston Toll Authority toll tag in the car, if you need it. It will work for any tolls in Texas and I will bill you after your trip for any usage. Also, in the rear pocket of the passenger seat is a sun shade - help yourself - just return it after your trip, please.
-
-If you have any questions or need anything at all, I’m just a message away. Safe travels and I hope you enjoy your time in Austin!
-
-– Blake
-Fresh Coast Garage` };
-  return { template: 'fletcher', text: `Hi ${guest},
-
-Thanks for booking!
-
-I will have ${vehicle} ready for you at the address you selected for your reservation:
-
-135 Fletcher Bend
-Buda, TX
-
-There is a HCTRA toll tag on the windshield, I will bill you for any usage after your trip. Also there is a sunshade in the glove box, help yourself, just return it after your trip if you use it please.
-
-Let me know if you have any questions or concerns, and have a safe trip!
-
-If you think you may need to extend your trip let me know and I will snooze the car so it's available to you.
--Blake` };
+  if (airport) return { template: 'airport', text: renderGuestMessage('booking_airport', row, row.templates) };
+  return { template: 'fletcher', text: renderGuestMessage('booking_fletcher', row, row.templates) };
 }
 function mapBookingMessageReminder(row) {
   const draft = buildBookingMessage(row);
@@ -61,6 +29,7 @@ async function getBookingMessageReminders(db) {
       (SELECT m.reply_url FROM messages m WHERE m.reply_url IS NOT NULL
         AND (m.trip_id = t.id OR m.reservation_id = t.reservation_id)
         ORDER BY m.message_timestamp DESC NULLS LAST, m.id DESC LIMIT 1) AS reply_url,
+      templates.value AS templates,
       COALESCE(ack.value, '{}'::jsonb) AS acknowledgements
     FROM trips t
     LEFT JOIN LATERAL (SELECT v.nickname FROM vehicles v
@@ -68,6 +37,7 @@ async function getBookingMessageReminders(db) {
         OR (t.turo_vehicle_id IS NULL AND LOWER(TRIM(v.nickname)) = LOWER(TRIM(t.vehicle_name)))
       ORDER BY v.id LIMIT 1) v ON true
     LEFT JOIN app_settings ack ON ack.key = $1
+    LEFT JOIN app_settings templates ON templates.key = '${TEMPLATE_KEY}'
     WHERE t.workflow_stage IN ('booked', 'confirmed', 'ready_for_handoff') AND t.deleted_at IS NULL
       AND COALESCE(t.status, '') NOT IN ('canceled', 'cancelled')
       AND COALESCE(t.closed_out, false) = false AND t.returned_at IS NULL

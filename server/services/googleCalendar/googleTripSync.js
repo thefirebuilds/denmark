@@ -219,13 +219,13 @@ async function syncTripToGoogle(tripId, userId = null, options = {}) {
     }
 
     await markGoogleCalendarConnectionHealth({
-      connectionId: connection.id,
+      connection,
       tokenStatus: "valid",
       tokenError: null,
     });
   } catch (err) {
     await markGoogleCalendarConnectionHealth({
-      connectionId: connection.id,
+      connection,
       tokenStatus: "invalid",
       tokenError: getGoogleApiErrorCode(err),
     });

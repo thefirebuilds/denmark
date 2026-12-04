@@ -337,7 +337,7 @@ async function syncNoticeToConnection(notice, target) {
     }
 
     await markGoogleCalendarConnectionHealth({
-      connectionId: connection.id,
+      connection,
       tokenStatus: "valid",
       tokenError: null,
     });
@@ -345,7 +345,7 @@ async function syncNoticeToConnection(notice, target) {
     return { ok: true, maintenanceKey, eventId: event.id };
   } catch (err) {
     await markGoogleCalendarConnectionHealth({
-      connectionId: connection.id,
+      connection,
       tokenStatus: "invalid",
       tokenError: getGoogleApiErrorCode(err),
     });
@@ -472,7 +472,7 @@ async function cleanupSyncedMaintenanceCalendarEvents({ userId = null } = {}) {
   }
 
   await markGoogleCalendarConnectionHealth({
-    connectionId: connection.id,
+    connection,
     tokenStatus: failed.length ? "invalid" : "valid",
     tokenError: failed[0]?.error || null,
   });

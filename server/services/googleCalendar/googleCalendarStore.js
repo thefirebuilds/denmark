@@ -114,11 +114,11 @@ async function upsertGoogleCalendarConnection({
 }
 
 async function markGoogleCalendarConnectionHealth({
-  connectionId,
+  connection,
   tokenStatus,
   tokenError = null,
 }) {
-  if (!connectionId || !tokenStatus) return null;
+  if (!connection?.id || !tokenStatus) return null;
 
   const result = await pool.query(
     `
@@ -128,9 +128,11 @@ async function markGoogleCalendarConnectionHealth({
           token_checked_at = NOW(),
           updated_at = NOW()
       WHERE id = $1
+        AND refresh_token_encrypted IS NOT DISTINCT FROM $4
+        AND calendar_id IS NOT DISTINCT FROM $5
       RETURNING *
     `,
-    [connectionId, tokenStatus, tokenError]
+    [connection.id, tokenStatus, tokenError, connection.refresh_token_encrypted, connection.calendar_id]
   );
 
   return result.rows[0] || null;

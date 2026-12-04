@@ -55,7 +55,6 @@ const FULL_QUEUE_ONLY_TYPES = new Set([
   "return_location_check",
   "daily_brief",
   "maintenance_brief",
-  "google_calendar_reconnect_required",
 ]);
 const RAW_FEED_TYPES = [
   { id: "emails", label: "Emails" },
@@ -1238,6 +1237,7 @@ function buildMessageSub(message) {
   if (type === 'collision_detected') return 'Urgent: review provider-reported collision';
   if (type === 'booking_message_required') return 'Send guest booking welcome';
   if (type === 'return_message_required') return 'Send guest return instructions';
+  if (type === 'review_message_required') return 'Guest rating reminder';
   if (type === "check_in_required") return "Trip check-in required";
   if (type === "home_maintenance") return "Maintenance at home";
 
@@ -1477,6 +1477,7 @@ function buildGuestReplySuggestionPayload(message) {
       status: message?.trip_status,
       workflowStage: message?.trip_workflow_stage,
       pickupLocation: message?.pickup_location,
+      returnLocation: message?.return_location,
     },
   };
 }
@@ -1960,6 +1961,7 @@ export default function MessagesPanel({
   const [countdownNow, setCountdownNow] = useState(() => Date.now());
   const [confirmingMessageId, setConfirmingMessageId] = useState(null);
   const [focusingMessageId, setFocusingMessageId] = useState(null);
+  const [calendarRecheck, setCalendarRecheck] = useState(null);
   const [ackingNotificationId, setAckingNotificationId] = useState(null);
   const [resolvingMaintenanceId, setResolvingMaintenanceId] = useState(null);
   const [suppressingDiagnosticId, setSuppressingDiagnosticId] = useState(null);
@@ -2435,6 +2437,30 @@ async function handleSuppressDiagnostic(message, action = "acknowledge") {
 
 function handleReconnectGoogleCalendar() {
   window.location.href = `${API_BASE}/api/integrations/google-calendar/connect`;
+}
+
+async function handleRecheckGoogleCalendar(message) {
+  setCalendarRecheck({ id: message.id, pending: true });
+  try {
+    const response = await fetch(`${API_BASE}/api/integrations/google-calendar/status`, {
+      credentials: "include",
+      cache: "no-store",
+    });
+    if (!response.ok) throw new Error("Calendar status check failed");
+    const status = await response.json();
+    invalidateLiveQueueCache();
+    await loadMessages(false, { forceFull: true });
+    setCalendarRecheck({
+      id: message.id,
+      text: status.selectedCalendar?.id !== message.calendar_id
+        ? "This calendar is not selected for your Google connection. Reconnect and select it in Settings."
+        : status.connected
+          ? "Calendar access verified."
+          : "Calendar access is still unavailable. Reconnect Google and try again.",
+    });
+  } catch {
+    setCalendarRecheck({ id: message.id, text: "Could not check calendar status. Try again." });
+  }
 }
 
 async function handleFocusTrip(message) {
@@ -3015,7 +3041,7 @@ async function handleExportGuestInspectionSheet(message) {
       const nextMessages = Array.isArray(messageItems)
         ? showingTripMessages
           ? actionableMessageItems
-          : actionableMessageItems.filter((message, index) => index < 10 || isCloseoutTask(message) || ["vehicle_diagnostic_alert", "collision_detected", "database_backup_ready", "database_backup_failed"].includes(message.type) || ["return_message_required", "booking_message_required"].includes(message.type))
+          : actionableMessageItems.filter((message, index) => index < 10 || isCloseoutTask(message) || ["vehicle_diagnostic_alert", "collision_detected", "database_backup_ready", "database_backup_failed"].includes(message.type) || ["return_message_required", "booking_message_required", "review_message_required"].includes(message.type))
         : [];
       const mergedMessages =
         useFastQueue && !showingTripMessages
@@ -4133,7 +4159,7 @@ async function handleExportGuestInspectionSheet(message) {
                   context={buildGuestReplySuggestionPayload(message)}
                 />}
 
-                {['return_message_required', 'booking_message_required'].includes(message.type) && <ReturnMessageDraft
+                {['return_message_required', 'booking_message_required', 'review_message_required'].includes(message.type) && <ReturnMessageDraft
                   message={message} replyUrl={buildReplyUrl(message)} onDismiss={() => {
                     messagesRef.current = messagesRef.current.filter(item => item.id !== message.id);
                     setMessages(previous => previous.filter(item => item.id !== message.id));
@@ -4548,6 +4574,7 @@ async function handleExportGuestInspectionSheet(message) {
                     )}
 
                     {canReconnectGoogleCalendar && (
+                      <>
                       <button
                         type="button"
                         className="message-action"
@@ -4558,6 +4585,21 @@ async function handleExportGuestInspectionSheet(message) {
                       >
                         Reconnect Google
                       </button>
+                      <button
+                        type="button"
+                        className="message-action"
+                        disabled={calendarRecheck?.pending}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          handleRecheckGoogleCalendar(message);
+                        }}
+                      >
+                        {calendarRecheck?.pending ? "Checking…" : "Recheck status"}
+                      </button>
+                      {calendarRecheck?.id === message.id && calendarRecheck.text && (
+                        <small role="status">{calendarRecheck.text}</small>
+                      )}
+                      </>
                     )}
 
                     {canReviewBanking && (

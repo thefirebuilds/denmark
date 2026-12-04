@@ -308,6 +308,25 @@ router.get("/ping", (req, res) => {
   res.send("pong from googleCalendar");
 });
 
+async function checkSelectedCalendar(connection) {
+  const oauth2Client = getOAuthClient();
+  oauth2Client.setCredentials({ refresh_token: connection.refresh_token });
+  const calendar = google.calendar({ version: "v3", auth: oauth2Client });
+  let tokenError = null;
+  try {
+    await calendar.calendarList.get({ calendarId: connection.calendar_id });
+  } catch (err) {
+    tokenError = getGoogleApiErrorCode(err);
+  }
+  const tokenStatus = tokenError === null ? "valid" : "invalid";
+  await markGoogleCalendarConnectionHealth({
+    connection,
+    tokenStatus,
+    tokenError,
+  });
+  return { connected: tokenStatus === "valid", tokenStatus, tokenError };
+}
+
 router.get("/status", async (req, res, next) => {
   try {
     const userId = getRouteUserId(req);
@@ -356,43 +375,7 @@ router.get("/status", async (req, res, next) => {
       });
     }
 
-    const oauth2Client = getOAuthClient();
-    oauth2Client.setCredentials({
-      refresh_token: connection.refresh_token,
-    });
-
-    const calendar = google.calendar({ version: "v3", auth: oauth2Client });
-
-    try {
-      await calendar.calendarList.get({
-        calendarId: connection.calendar_id,
-      });
-      await markGoogleCalendarConnectionHealth({
-        connectionId: connection.id,
-        tokenStatus: "valid",
-        tokenError: null,
-      });
-
-      return res.json({
-        ...payload,
-        connected: true,
-        tokenStatus: "valid",
-      });
-    } catch (err) {
-      const tokenError = getGoogleApiErrorCode(err);
-      await markGoogleCalendarConnectionHealth({
-        connectionId: connection.id,
-        tokenStatus: "invalid",
-        tokenError,
-      });
-
-      return res.json({
-        ...payload,
-        connected: false,
-        tokenStatus: "invalid",
-        tokenError,
-      });
-    }
+    return res.json({ ...payload, ...await checkSelectedCalendar(connection) });
   } catch (err) {
     next(err);
   }
@@ -554,12 +537,16 @@ router.get("/callback", async (req, res, next) => {
 
     const userId = getRouteUserId(req);
 
-    await upsertGoogleCalendarConnection({
+    const connectionId = await upsertGoogleCalendarConnection({
       userId,
       googleEmail: null,
       refreshToken: tokens.refresh_token,
       scopeString: tokens.scope || null,
     });
+    const connection = await getGoogleCalendarConnection(userId);
+    const health = connection?.id === connectionId && connection.calendar_id
+      ? await checkSelectedCalendar(connection)
+      : null;
 
     await logRequestActivity(req, {
       category: "integration",
@@ -578,15 +565,13 @@ router.get("/callback", async (req, res, next) => {
     console.log("Google Calendar auth succeeded");
     console.log("Available calendars:", calendars);
 
-    if (await isGoogleCalendarSyncEnabled()) {
+    if (health?.connected && await isGoogleCalendarSyncEnabled()) {
       void reconcileTripsToGoogle({ userId, limit: 500 }).catch((err) => {
         console.warn(
           "[google-calendar] reconcile after reconnect failed:",
           err.message || err
         );
       });
-    } else {
-      console.log("[google-calendar] reconnect completed; sync disabled, skipping reconcile");
     }
 
     return res.redirect(

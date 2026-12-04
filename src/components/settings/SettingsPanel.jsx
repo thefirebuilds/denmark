@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import QRCode from "qrcode";
+import GuestMessageTemplatesPanel from "./GuestMessageTemplatesPanel";
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || "";
 
@@ -588,6 +589,7 @@ function SectionList({ activeSection, onChange }) {
     { key: "fleet", title: "Fleet", sub: "Add and identify cars" },
     { key: "dispatch", title: "Trips & Dispatch", sub: "Open trip ordering" },
     { key: "messages", title: "Messages & Inbox", sub: "IMAP intake" },
+    { key: "guest-templates", title: "Guest Message Templates", sub: "Booking, return, and follow-up drafts" },
     { key: "maintenance", title: "Maintenance", sub: "Queue and telemetry" },
     { key: "locations", title: "Locations", sub: "Geofences and entry alerts" },
     { key: "alerts", title: "Alerts", sub: "Bridge and SMS" },
@@ -6774,6 +6776,8 @@ export default function SettingsPanel({
         <FleetSettingsPanel />
       ) : activeSection === "messages" ? (
         <MessagesSettingsPanel />
+      ) : activeSection === "guest-templates" ? (
+        <GuestMessageTemplatesPanel />
       ) : activeSection === "auth" ? (
         <AuthPublicUrlSettingsPanel />
       ) : activeSection === "locations" ? (

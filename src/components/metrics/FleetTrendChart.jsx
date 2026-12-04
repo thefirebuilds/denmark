@@ -121,7 +121,7 @@ export default function FleetTrendChart({ title, subtitle, definition, points = 
           <span>{dateLabel(selected.label)}</span>{series.map(s => <strong key={s.key} style={{ color: s.color }}>{s.label} <b>{selected[s.key] == null ? 'No data' : s.format(selected[s.key])}</b></strong>)}{showAverage && series.map((s, si) => <small key={s.key}>{series.length > 1 ? s.label + ' ' : ''}{averageLabel}: {averages[si][active] == null ? 'No data' : s.format(averages[si][active])}</small>)}{detail && <small>{detail(selected)}</small>}
         </div>}
       </div>
-      {extrema.length > 0 && <div className="fleet-trend__footer">
+      {extrema.length > 0 && <div className="fleet-trend__sr">
         {extrema.map(({ index, value, series: s, label }) => (
           <span key={`${s.key}-${label}`}>
             {series.length > 1 ? `${s.label} ` : ''}{label} <strong>{s.format(value)}</strong> &middot; {dateLabel(points[index].label)}

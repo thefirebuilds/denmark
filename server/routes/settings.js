@@ -5,6 +5,7 @@
 
 const express = require("express");
 const pool = require("../db");
+const { TEMPLATE_KEY: GUEST_TEMPLATE_KEY, defaults: guestTemplateDefaults, VARIABLES: guestTemplateVariables, loadGuestMessageTemplates, saveGuestMessageTemplate } = require('../services/trips/guestMessageTemplates');
 const { getPublicAvailability } = require("../services/publicAvailability");
 const {
   getPublicAvailabilityExportConfig,
@@ -835,6 +836,28 @@ router.post(`/${SMS_ALERT_SETTINGS_KEY}/test`, async (req, res) => {
   }
 });
 
+router.get('/guest-message-templates', async (req, res) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    res.json({
+      defaults: guestTemplateDefaults,
+      templates: { ...guestTemplateDefaults, ...await loadGuestMessageTemplates(pool) },
+      variables: guestTemplateVariables,
+    });
+  } catch {
+    res.status(500).json({ error: 'Could not load guest message templates' });
+  }
+});
+
+router.put('/guest-message-templates/:id', async (req, res) => {
+  try {
+    await saveGuestMessageTemplate(pool, req.params.id, req.body?.text);
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(error.statusCode || 500).json({ error: error.statusCode ? error.message : 'Could not save guest message template' });
+  }
+});
+
 router.get("/:key", async (req, res) => {
   try {
     const key = normalizeKey(req.params.key);
@@ -869,6 +892,9 @@ router.get("/:key", async (req, res) => {
 router.put("/:key", async (req, res) => {
   try {
     const key = normalizeKey(req.params.key);
+    if (key === GUEST_TEMPLATE_KEY) {
+      return res.status(400).json({ error: "Save guest messages through the template editor" });
+    }
     const value = mergeSettings(key, req.body?.value ?? req.body);
 
     if (!key) {

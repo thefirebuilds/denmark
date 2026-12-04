@@ -1,4 +1,6 @@
 const { getBookingMessageReminders, acknowledgeBookingMessage } = require('../services/trips/bookingMessageReminder');
+const { getReviewMessageReminders, acknowledgeReviewMessage } = require('../services/trips/reviewMessageReminder');
+const { defaults: guestTemplateDefaults, loadGuestMessageTemplates } = require('../services/trips/guestMessageTemplates');
 const { mapCheckInNotice } = require('../services/trips/checkInNotice');
 const { POLICY_SQL, QUIET_HOURS } = require('../services/tolls/settlementWindow');
 const { getReturnMessageReminders, acknowledgeReturnMessage } = require('../services/trips/returnMessageReminder');
@@ -1423,7 +1425,7 @@ function messageQueueRank(item) {
   if (item.type === "handoff_ready_required") {
     return -1;
   }
-  if (["return_message_required", "booking_message_required"].includes(item.type)) return -1;
+  if (["return_message_required", "booking_message_required", "review_message_required"].includes(item.type)) return -1;
   if (item.status === "unread") return 0;
   if (item.type === "trip_overlap_detected") return 1;
   if (item.type === "late_toll_unbilled") return 1;
@@ -4578,6 +4580,13 @@ router.get("/", async (req, res) => {
       WHERE gcc.refresh_token_encrypted IS NOT NULL
         AND gcc.calendar_id IS NOT NULL
         AND gcc.token_status = 'invalid'
+        AND NOT EXISTS (
+          SELECT 1
+          FROM google_calendar_connections healthy
+          WHERE healthy.calendar_id = gcc.calendar_id
+            AND healthy.refresh_token_encrypted IS NOT NULL
+            AND healthy.token_status = 'valid'
+        )
       ORDER BY gcc.token_checked_at DESC NULLS LAST, gcc.updated_at DESC NULLS LAST
       LIMIT 1
     `;
@@ -4676,12 +4685,9 @@ router.get("/", async (req, res) => {
           "maintenance",
           () => db.query(maintenanceSql, [OPEN_MAINTENANCE_TASK_STATUSES])
         );
-    const googleCalendarReconnectResult = fast
-      ? EMPTY_QUERY_RESULT
-      : getCachedFleetAlertQuery(
-          "googleCalendarReconnect",
-          () => db.query(googleCalendarReconnectSql)
-        );
+    const googleCalendarReconnectResult = await timeQueueQuery(
+      queueTimings, "googleCalendarReconnect", db.query(googleCalendarReconnectSql)
+    );
 
 
     messagesResult.rows.forEach((row) => {
@@ -4804,6 +4810,7 @@ router.get("/", async (req, res) => {
     const checkInLocations = checkInResult.rows.length ? await getEnabledLocations() : [];
     const bookingMessageReminders = await timeQueueQuery(queueTimings, 'bookingMessages', getBookingMessageReminders(db));
     const returnMessageReminders = await timeQueueQuery(queueTimings, 'returnMessages', getReturnMessageReminders(db));
+    const reviewMessageReminders = await timeQueueQuery(queueTimings, 'reviewMessages', getReviewMessageReminders(db));
     const queueItems = compactTripChangedNotices(
       compactGuestMessageThreads([
         ...googleCalendarReconnectResult.rows.map(mapGoogleCalendarReconnectNoticeRow),
@@ -4811,6 +4818,7 @@ router.get("/", async (req, res) => {
         ...attachedHandoffNotices,
         ...returnMessageReminders,
         ...bookingMessageReminders,
+        ...reviewMessageReminders,
         ...attachedInspectionExportNotices,
         ...closeoutResult.rows.map(mapCloseoutNoticeRow),
         ...verifiedRefuelRows.map(mapRefuelNoticeRow),
@@ -4824,7 +4832,7 @@ router.get("/", async (req, res) => {
       ])
     )
       .sort(compareQueueItems)
-      .filter((item, index) => index < limit || ["closeout_required", "vehicle_diagnostic_alert", "return_message_required", "booking_message_required", "database_backup_ready", "database_backup_failed"].includes(item.type));
+      .filter((item, index) => index < limit || ["closeout_required", "vehicle_diagnostic_alert", "return_message_required", "booking_message_required", "review_message_required", "database_backup_ready", "database_backup_failed"].includes(item.type));
 
     setQueueTimingHeader(res, queueStartedAt, queueTimings);
     maybeLogQueueTimings(queueStartedAt, queueTimings, queueItems.length);
@@ -4860,6 +4868,26 @@ router.patch('/booking-message/:tripId/ack', async (req, res) => {
     res.json({ ok: true });
   } catch (error) {
     res.status(error.statusCode || 500).json({ error: error.statusCode ? error.message : 'Could not dismiss booking message reminder' });
+  }
+});
+
+router.patch('/review-message/:tripId/ack', async (req, res) => {
+  try {
+    await acknowledgeReviewMessage(db, Number(req.params.tripId), req.body?.tripEnd, req.auth?.email || req.auth?.userId?.toString());
+    invalidateMessageCaches();
+    res.json({ ok: true });
+  } catch (error) {
+    res.status(error.statusCode || 500).json({ error: error.statusCode ? error.message : 'Could not dismiss review reminder' });
+  }
+});
+
+router.get('/guest-message-templates/day-after-check-in', async (req, res) => {
+  try {
+    res.set('Cache-Control', 'no-store');
+    const templates = await loadGuestMessageTemplates(db);
+    res.json({ text: templates.day_after_check_in ?? guestTemplateDefaults.day_after_check_in });
+  } catch {
+    res.status(500).json({ error: 'Could not load check-in template' });
   }
 });
 

@@ -38,6 +38,10 @@ Use the message queue to:
 - mark individual or grouped items read
 - draft, edit, and copy a guest reply, then send it through Turo. AI suggestions require configured OpenAI access. Approved replies can be saved as examples for future suggestions.
 
+The **Guest rating reminder** appears 24 hours after the scheduled end of a started trip when Denmark has no recorded guest rating. Check Turo before sending the draft. The card clears when Denmark detects a rating, you dismiss it, or the 10-day review window ends.
+
+An admin can edit booking welcomes, return instructions, the day-after check-in, and rating follow-ups in **Settings > Guest Message Templates**. Use **Insert variable** to add the guest name, vehicle, reservation ID, or location details at the cursor. Saved changes apply to new drafts and queue drafts without local edits.
+
 If unread items reappear after being marked read, that is usually a matching/deduplication bug or an item being recreated by an interval job.
 
 ## Fleet Snapshot
