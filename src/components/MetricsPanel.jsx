@@ -13,7 +13,7 @@ import VehicleComparisonRow from "./metrics/VehicleComparisonRow";
 import VehicleFinancialDrawer from "./metrics/VehicleFinancialDrawer";
 import RevenueSpendProgress from './metrics/RevenueSpendProgress';
 import { parseMetricReportResponse } from '../utils/metricReportResponse';
-import { buildMonthlyProfitLoss } from '../../shared/monthlyProfitLoss.mjs';
+import { buildMonthlyProfitLoss, projectCurrentMonthProfit } from '../../shared/monthlyProfitLoss.mjs';
 
 const API_BASE =
   import.meta.env.VITE_API_BASE_URL || "";
@@ -199,11 +199,13 @@ function MonthlyProfitLossChart({ trends }) {
   const breakdownAvailable = report?.onboarding_breakdown_available === true;
   const excluding = excludeOnboarding && breakdownAvailable;
   const { points, summary } = buildMonthlyProfitLoss(report, excluding);
+  const projection = projectCurrentMonthProfit(points, report?.through_date || trends?._report?.calculated_at);
 
   if (!points.length) return null;
 
   const maxAbsProfit = Math.max(
     ...points.map((point) => Math.abs(Number(point?.profit ?? 0))),
+    Math.abs(projection?.profit ?? 0),
     1
   );
 
@@ -243,10 +245,16 @@ function MonthlyProfitLossChart({ trends }) {
           : 'Onboarding breakdown and annual comps will be available after the next saved report refresh.'}</span>
       </div>
 
+      {projection && <div className="metrics-pnl-chart__projection">
+        <strong>Projected {formatMonthLabel(projection.label)} {formatSignedCurrency(projection.profit)}</strong>
+        <span>Based on {projection.elapsedDays} of {projection.totalDays} days</span>
+      </div>}
+
       <div className="metrics-pnl-chart__plot" aria-label="Monthly profit and loss bar graph">
         {points.map((point) => {
           const profit = Number(point?.profit ?? 0);
           const magnitude = Math.max(2, (Math.abs(profit) / maxAbsProfit) * 100);
+          const projected = projection?.label === point.label ? projection.profit : null;
 
           return (
             <div
@@ -258,14 +266,19 @@ function MonthlyProfitLossChart({ trends }) {
                 profit
               )} net (${formatCurrencyCompact(point.revenue)} revenue / ${formatCurrencyCompact(
                 point.expenses
-              )} expenses)`}
+              )} expenses)${projected == null ? "" : ` · Projected ${formatSignedCurrency(projected)}`}`}
             >
-              <div className="metrics-pnl-chart__bar-track">
+              <div className={`metrics-pnl-chart__bar-track${projected == null ? "" : " has-projection"}`}>
                 <span
                   className="metrics-pnl-chart__bar"
                   style={{ height: `${magnitude}%` }}
                   aria-hidden="true"
                 />
+                {projected != null && <span
+                  className="metrics-pnl-chart__bar metrics-pnl-chart__bar--projected"
+                  style={{ height: `${Math.max(2, Math.abs(projected) / maxAbsProfit * 100)}%` }}
+                  aria-hidden="true"
+                />}
               </div>
               <strong>{formatSignedCurrency(profit)}</strong>
               <span>{formatMonthLabel(point.label)}</span>
@@ -2500,6 +2513,13 @@ const mileageStats = useMemo(() => {
                 </div>
               ) : null}
             </div>
+            <MetricCard
+              label="Guest ratings received"
+              value={loading || summary?.guest_ratings_received == null ? "—" : formatNumber(summary.guest_ratings_received)}
+              subtitle={loading ? "Loading selected range" : summary?.guest_ratings_received == null
+                ? "Available after the saved report refreshes"
+                : "Recorded ratings for trips ending in this range"}
+            />
           </div>
 
       {!loading && summary && (
@@ -3956,14 +3976,6 @@ const mileageStats = useMemo(() => {
                 label="Trips"
                 value={`${formatNumber(summary.trip_count_overlapping)} trips`}
                 subtitle={`${formatNumber(summary.trip_count_prorated, 2)} effective trips`}
-              />
-
-              <MetricCard
-                label="Ratings received"
-                value={summary.guest_ratings_received == null ? "—" : formatNumber(summary.guest_ratings_received)}
-                subtitle={summary.guest_ratings_received == null
-                  ? "Available after the report refreshes"
-                  : "Recorded guest ratings for trips ending in this range"}
               />
 
               <MetricCard

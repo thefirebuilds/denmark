@@ -9,7 +9,7 @@
 
 import { Fragment, useEffect, useRef, useState } from "react";
 import GuestReplyComposer from "./GuestReplyComposer";
-import GuestMessageBody from "./GuestMessageBody";
+import GuestMessageBody, { GuestMessageThread } from "./GuestMessageBody";
 import { splitGuestMessage } from "../utils/guestMessageDisplay";
 import ReturnMessageDraft from "./ReturnMessageDraft";
 import { getBookingContext } from "../../shared/bookingContext.mjs";
@@ -4129,29 +4129,10 @@ async function handleExportGuestInspectionSheet(message) {
                 )}
 
                 {canReviewGuestThread && Boolean(message.guest_messages?.length) && (
-                  <div className="message-booking-task">
-                    <div className="message-booking-title">
-                      Guest conversation
-                      <span>
-                        {Number(message.guest_message_count || 0)} unread
-                      </span>
-                    </div>
-                    <div className="message-guest-thread">
-                      {(message.guest_messages || []).map((guestMessage) => (
-                        <div
-                          key={guestMessage.id}
-                          className="message-guest-thread"
-                        >
-                          <div className="message-time">
-                            {formatTimeAgo(guestMessage.timestamp)}
-                          </div>
-                          <GuestMessageBody body={guestMessage.guest_message ||
-                            guestMessage.subject ||
-                            "Guest message"} />
-                        </div>
-                      ))}
-                    </div>
-                  </div>
+                  <GuestMessageThread
+                    messages={message.guest_messages}
+                    unreadCount={Number(message.guest_message_count || 0)}
+                  />
                 )}
 
                 {canSuggestGuestReply && <GuestReplyComposer

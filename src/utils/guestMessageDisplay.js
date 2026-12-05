@@ -12,6 +12,14 @@ export function splitGuestMessage(body) {
   return { text, trip: { vehicle, start, end, earnings, distance } };
 }
 
+export function splitGuestThread(messages) {
+  const entries = messages.map(message => ({
+    ...message,
+    ...splitGuestMessage(message.guest_message || message.subject || "Guest message"),
+  }));
+  return { entries, trip: entries.findLast(entry => entry.trip)?.trip };
+}
+
 function compactWhitespace(text = "") {
   return text.replace(/\s+/g, " ").trim();
 }

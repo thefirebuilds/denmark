@@ -983,6 +983,7 @@ body {
   border-radius: 8px;
   background: rgba(148, 163, 184, 0.1);
   white-space: pre-line;
+  overflow-wrap: anywhere;
 }
 
 .message-guest-trip-details {

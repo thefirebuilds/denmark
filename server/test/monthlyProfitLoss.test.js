@@ -62,3 +62,17 @@ test('trend report retains 12 visible months, 24 comparison months, and isolates
   assert.equal(daily.occupancy, undefined);
   assert.equal(daily.monthly_profit_loss, undefined);
 });
+test('current-month projection uses the saved report cutoff and selected expense treatment', async () => {
+  const { buildMonthlyProfitLoss, projectCurrentMonthProfit } = await import('../../shared/monthlyProfitLoss.mjs');
+  const report = { points: [{
+    label: '2028-02-01', revenue: 1000, expenses: 1400, onboarding_expenses: 600,
+  }] };
+  const now = new Date(2028, 1, 12, 12);
+  const included = buildMonthlyProfitLoss(report, false).points;
+  const excluded = buildMonthlyProfitLoss(report, true).points;
+  assert.deepEqual(projectCurrentMonthProfit(included, '2028-02-10', now), {
+    label: '2028-02-01', profit: -1160, elapsedDays: 10, totalDays: 29,
+  });
+  assert.equal(projectCurrentMonthProfit(excluded, '2028-02-10', now).profit, 580);
+  assert.equal(projectCurrentMonthProfit(included, '2028-01-31', now), null);
+});

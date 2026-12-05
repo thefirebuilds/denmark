@@ -116,7 +116,7 @@ Metrics help with:
 - toll matching
 - off-trip/unallocated miles
 - business settings and vehicle profiles
-- **Ratings received** counts recorded guest ratings for trips ending in the selected range, including ratings recorded manually. The count updates with the saved summary report.
+- **Guest ratings received**, beside the range selector, counts recorded ratings for trips ending in the selected range, including ratings recorded manually. The count updates with the saved summary report.
 - monthly profit/loss comparisons, capital recovery, and Revenue vs. Total Spend
 
 Under **Revenue vs. Total Spend**, change the history range to inspect the Daily Spend Gap. The High and Low markers show exact dollar amounts for the visible range. The payoff outlook projects from recent net pace. [Saved reports](saved-metrics.md) can take time to calculate or refresh.

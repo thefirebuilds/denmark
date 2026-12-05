@@ -23,3 +23,19 @@ export function buildMonthlyProfitLoss(report, excludeOnboarding = false) {
   }), { revenue: 0, expenses: 0, profit: 0, onboarding_expenses: 0 });
   return { points, summary };
 }
+
+export function projectCurrentMonthProfit(points, throughDate, now = new Date()) {
+  const through = /^\d{4}-\d{2}-\d{2}$/.test(throughDate)
+    ? new Date(`${throughDate}T12:00:00`)
+    : throughDate ? new Date(throughDate) : null;
+  if (!through || !Number.isFinite(through.getTime()) ||
+    through.getFullYear() !== now.getFullYear() || through.getMonth() !== now.getMonth()) return null;
+
+  const month = `${through.getFullYear()}-${String(through.getMonth() + 1).padStart(2, '0')}`;
+  const point = points.find(point => point.label.slice(0, 7) === month);
+  if (!point) return null;
+
+  const elapsedDays = through.getDate();
+  const totalDays = new Date(through.getFullYear(), through.getMonth() + 1, 0).getDate();
+  return { label: point.label, profit: point.profit * totalDays / elapsedDays, elapsedDays, totalDays };
+}

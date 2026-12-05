@@ -5,9 +5,17 @@ const reminderKey = tripId => `review-message:${tripId}`;
 
 async function getReviewMessageReminders(db) {
   const { rows } = await db.query(`SELECT t.id AS trip_id, t.reservation_id, t.guest_name, t.vehicle_name,
-      t.trip_start, t.trip_end, t.workflow_stage, t.pickup_location, t.return_location,
+      v.nickname AS vehicle_nickname, t.trip_start, t.trip_end, t.workflow_stage, t.pickup_location, t.return_location,
       t.trip_end + INTERVAL '24 hours' AS due_at, templates.value AS templates
     FROM trips t
+    LEFT JOIN LATERAL (
+      SELECT v.nickname FROM vehicles v
+      WHERE v.turo_vehicle_id = t.turo_vehicle_id
+        OR (t.turo_vehicle_id IS NULL AND LOWER(TRIM(t.vehicle_name)) IN (
+          LOWER(TRIM(v.nickname)), LOWER(TRIM(v.turo_vehicle_name))
+        ))
+      ORDER BY v.id LIMIT 1
+    ) v ON true
     LEFT JOIN app_settings ack ON ack.key = $1
     LEFT JOIN app_settings templates ON templates.key = $2
     WHERE t.deleted_at IS NULL AND t.reservation_id IS NOT NULL
@@ -24,10 +32,11 @@ async function getReviewMessageReminders(db) {
   return rows.map(row => ({
     id: reminderKey(row.trip_id), messageId: reminderKey(row.trip_id),
     type: 'review_message_required', status: 'read',
-    subject: `Request a trip rating for ${row.vehicle_name || 'vehicle'}`,
+    subject: `Request a trip rating for ${row.vehicle_nickname || row.vehicle_name || 'vehicle'}`,
     timestamp: row.due_at, notification_created_at: row.due_at,
     trip_id: row.trip_id, reservation_id: row.reservation_id, guest_name: row.guest_name,
-    vehicle_name: row.vehicle_name, trip_start: row.trip_start, trip_end: row.trip_end,
+    vehicle_name: row.vehicle_name, vehicle_nickname: row.vehicle_nickname,
+    trip_start: row.trip_start, trip_end: row.trip_end,
     trip_workflow_stage: row.workflow_stage,
     review_message_draft: renderGuestMessage('review_follow_up', row, row.templates),
   }));

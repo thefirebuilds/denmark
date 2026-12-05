@@ -6,18 +6,28 @@ const { renderGuestMessage, saveGuestMessageTemplate } = require('../services/tr
 test('review reminders use the rating and review window gates and render tenant templates', async () => {
   const due = '2026-12-05T18:00:00.000Z';
   const [reminder] = await getReviewMessageReminders({ query: async sql => {
+    assert.match(sql, /v\.turo_vehicle_id = t\.turo_vehicle_id/);
     assert.match(sql, /guest_rating_received IS NOT TRUE/);
     assert.match(sql, /trip_end <= NOW\(\) - INTERVAL '24 hours'/);
     assert.match(sql, /trip_end > NOW\(\) - INTERVAL '240 hours'/);
     assert.match(sql, /NOT \(COALESCE\(ack.value, '\{\}'::jsonb\) \? \('review-message:' \|\| t.id\)\)/);
     return { rows: [{
-      trip_id: 5, guest_name: 'Jade Smith', vehicle_name: 'Winnie', due_at: due,
+      trip_id: 5, guest_name: 'Jade Smith', vehicle_name: 'Hyundai Accent', vehicle_nickname: 'Winnie', due_at: due,
       templates: { review_follow_up: 'Thanks, {{guest_first_name}}! How was {{vehicle}}?' },
     }] };
   } });
   assert.equal(reminder.id, 'review-message:5');
   assert.equal(reminder.timestamp, due);
   assert.equal(reminder.review_message_draft, 'Thanks, Jade! How was Winnie?');
+});
+
+test('the default rating draft prefers a fleet nickname and uses an article for model names', () => {
+  const trip = { guest_name: 'Yessica', vehicle_name: 'Hyundai Accent' };
+  assert.match(renderGuestMessage('review_follow_up', { ...trip, vehicle_nickname: 'Delavan' }),
+    /enjoyed your trip with Delavan\./);
+  const fallback = renderGuestMessage('review_follow_up', trip);
+  assert.match(fallback, /enjoyed your trip with the Hyundai Accent\./);
+  assert.match(fallback, /Turo will remove our hosting account and take our vehicles off the platform/);
 });
 
 test('dismissing a review reminder persists by trip and guards against a changed end time', async () => {

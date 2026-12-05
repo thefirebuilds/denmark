@@ -342,6 +342,7 @@ async function getTrendMetrics(rangeKey = "90d") {
       monthly_profit_loss: {
         months: 12,
         granularity: "month",
+        through_date: bucketKey(monthlyEndDate, 'day'),
         points: monthlyProfitLoss,
         comparison_points: monthlyComparisonPoints,
         onboarding_breakdown_available: true,

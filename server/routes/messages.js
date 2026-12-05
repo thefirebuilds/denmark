@@ -1318,6 +1318,7 @@ function compactGuestMessageThreads(items) {
         id: message.id,
         messageId: message.messageId,
         timestamp: message.timestamp,
+        notification_created_at: message.notification_created_at,
         guest_message: message.guest_message,
         subject: message.subject,
       })),
