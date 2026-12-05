@@ -6,6 +6,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import FleetTrendChart from "./metrics/FleetTrendChart";
 import ExpenseModal from "./expenses/ExpenseModal";
 import MetricCard from "./metrics/MetricCard";
+import MetricsDashboardLayout, { MetricsLayoutCard } from "./metrics/MetricsDashboardLayout";
 import OffTripMilesDrawer from "./metrics/OffTripMilesDrawer";
 import TollStat from "./metrics/TollStat";
 import TollAuditDrawer from "./metrics/TollAuditDrawer";
@@ -2513,6 +2514,12 @@ const mileageStats = useMemo(() => {
                 </div>
               ) : null}
             </div>
+          </div>
+
+      {!loading && summary && (
+        <>
+          <MetricsDashboardLayout>
+          <MetricsLayoutCard layoutId="ratings" label="Guest ratings received">
             <MetricCard
               label="Guest ratings received"
               value={loading || summary?.guest_ratings_received == null ? "—" : formatNumber(summary.guest_ratings_received)}
@@ -2520,14 +2527,20 @@ const mileageStats = useMemo(() => {
                 ? "Available after the saved report refreshes"
                 : "Recorded ratings for trips ending in this range"}
             />
-          </div>
-
-      {!loading && summary && (
-        <>
+          </MetricsLayoutCard>
+          <MetricsLayoutCard layoutId="daily-flow" label="Daily Flow" visible={Boolean(trends?.points?.length)}>
           <RevenueExpenseSparkline trends={trends} summary={summary} />
-          <OccupancyChart trends={trends} />
-          <MonthlyProfitLossChart trends={trends} />
+          </MetricsLayoutCard>
 
+          <MetricsLayoutCard layoutId="occupancy" label="Fleet Occupancy">
+          <OccupancyChart trends={trends} />
+          </MetricsLayoutCard>
+
+          <MetricsLayoutCard layoutId="monthly-pnl" label="12 Month P&L" visible={Boolean(trends?.monthly_profit_loss?.points?.length)}>
+          <MonthlyProfitLossChart trends={trends} />
+          </MetricsLayoutCard>
+
+          <MetricsLayoutCard layoutId="heartbeat" label="Corporate Heartbeat">
           <BusinessHeartbeat
             summary={summary}
             businessSummary={businessMetrics?.fleet_summary}
@@ -2536,8 +2549,9 @@ const mileageStats = useMemo(() => {
             onReconcileTollBalance={handleReconcileTollBalance}
             onOpenTollAudit={openTollAudit}
           />
+          </MetricsLayoutCard>
 
-          <div className="metrics-ledger-grid">
+          <MetricsLayoutCard layoutId="capital-fleet" label="Capital + Fleet Value" compact>
             <CompactLedger
               title="Capital + Fleet Value"
               subtitle="Cash recovery, equity coverage, and market value in one pass"
@@ -2617,7 +2631,8 @@ const mileageStats = useMemo(() => {
                 }
               />
             </CompactLedger>
-
+          </MetricsLayoutCard>
+          <MetricsLayoutCard layoutId="labor-profit" label="Labor + Profit Quality" compact>
             <CompactLedger
               title="Labor + Profit Quality"
               subtitle="Whether profit survives debt, owner time, and data confidence"
@@ -2699,7 +2714,7 @@ const mileageStats = useMemo(() => {
                 }
               />
             </CompactLedger>
-          </div>
+          </MetricsLayoutCard>
 
           {false ? (
           <>
@@ -3107,6 +3122,7 @@ const mileageStats = useMemo(() => {
           </>
           ) : null}
 
+          <MetricsLayoutCard layoutId="parking" label="Parking Economics" visible={Boolean(parkingMetrics?.summary)}>
           {parkingMetrics?.summary ? (
             <CompactLedger
               title="Parking Economics"
@@ -3241,6 +3257,7 @@ const mileageStats = useMemo(() => {
               ) : null}
             </CompactLedger>
           ) : null}
+          </MetricsLayoutCard>
 
           {false && parkingMetrics?.summary ? (
             <section className="metrics-section">
@@ -3464,6 +3481,7 @@ const mileageStats = useMemo(() => {
             </section>
           ) : null}
 
+          <MetricsLayoutCard layoutId="watchlist" label="Business Watchlist" visible={Boolean(businessFlagPreview.length)}>
           {businessFlagPreview.length ? (
             <section className="toll-panel">
               <div className="toll-panel__header">
@@ -3548,6 +3566,7 @@ const mileageStats = useMemo(() => {
               </div>
             </section>
           ) : null}
+          </MetricsLayoutCard>
 
           {false ? (
           <section className="toll-panel">
@@ -3964,6 +3983,7 @@ const mileageStats = useMemo(() => {
           </section>
           ) : null}
 
+          <MetricsLayoutCard layoutId="utilization" label="Utilization">
           <section className="metrics-section">
             <div className="metrics-section-header">
               <div className="metrics-section-title">Utilization</div>
@@ -4012,7 +4032,9 @@ const mileageStats = useMemo(() => {
               />
             </div>
           </section>
+          </MetricsLayoutCard>
 
+          <MetricsLayoutCard layoutId="reconciliation" label="Revenue Reconciliation">
           <section className="metrics-section">
             <div className="metrics-section-header">
               <div className="metrics-section-title">Revenue Reconciliation</div>
@@ -4088,7 +4110,9 @@ const mileageStats = useMemo(() => {
               />
             </div>
           </section>
+          </MetricsLayoutCard>
 
+          <MetricsLayoutCard layoutId="mileage" label="Mileage Efficiency">
           <section className="metrics-section">
             <div className="metrics-section-header">
               <div className="metrics-section-title">Mileage Efficiency</div>
@@ -4131,6 +4155,7 @@ const mileageStats = useMemo(() => {
 
             </div>
           </section>
+          </MetricsLayoutCard>
 
       <OffTripMilesDrawer
         open={offTripAuditOpen}
@@ -4152,6 +4177,7 @@ const mileageStats = useMemo(() => {
         onClose={() => setTollAuditOpen(false)}
       />
 
+          <MetricsLayoutCard layoutId="tolls" label="Toll Position">
           <CompactLedger
             title="Toll Position"
             subtitle="Cash on hand, trip toll balances, and charges without a trip"
@@ -4189,6 +4215,7 @@ const mileageStats = useMemo(() => {
               onClick={() => openTollAudit("discrepancies")}
             />
           </CompactLedger>
+          </MetricsLayoutCard>
 
           {false ? (
           <section className="toll-panel">
@@ -4255,17 +4282,25 @@ const mileageStats = useMemo(() => {
           </section>
           ) : null}
 
+          <MetricsLayoutCard layoutId="revenue-spend" label="Revenue vs. Total Spend">
+            <div className="fleet-recovery-meters">
+              <RevenueSpendProgress report={allTimeSummary} status={reportStatuses['All-time totals']} paceReport={recoveryPaceSummary} trends={recoveryTrends || recentRecoveryTrends} historyStatus={reportStatuses['Daily spend gap']} />
+            </div>
+          </MetricsLayoutCard>
+
+          <MetricsLayoutCard layoutId="capital-recovery" label="Capital Basis">
+            <div className="fleet-recovery-meters">
+              <CapitalBasisProgress stats={capitalBasisStats} />
+            </div>
+          </MetricsLayoutCard>
+
+          <MetricsLayoutCard layoutId="vehicles" label="Vehicles">
           <section className="metrics-vehicles-section">
             <div className="metrics-section-header">
               <div className="metrics-section-title">Vehicles</div>
               <div className="metrics-section-subtitle">
                 Compare fleet performance across the selected range
               </div>
-            </div>
-
-            <div className="fleet-recovery-meters">
-              <RevenueSpendProgress report={allTimeSummary} status={reportStatuses['All-time totals']} paceReport={recoveryPaceSummary} trends={recoveryTrends || recentRecoveryTrends} historyStatus={reportStatuses['Daily spend gap']} />
-              <CapitalBasisProgress stats={capitalBasisStats} />
             </div>
 
             <div className="metrics-toolbar">
@@ -4783,6 +4818,9 @@ const mileageStats = useMemo(() => {
               ) : null}
             </div>
           </section>
+          </MetricsLayoutCard>
+
+          </MetricsDashboardLayout>
 
           <VehicleFinancialDrawer
             open={financialDetailOpen}

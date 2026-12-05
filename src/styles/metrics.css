@@ -18,6 +18,62 @@
   overflow: auto;
 }
 
+.metrics-layout {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.metrics-layout__card {
+  grid-column: 1 / -1;
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+}
+
+.metrics-layout__card--compact {
+  grid-column: auto;
+}
+
+.metrics-layout__card--target {
+  outline: 2px solid #93c5fd;
+  border-radius: 8px;
+}
+
+.metrics-layout__toolbar,
+.metrics-layout__handle {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  color: var(--muted);
+  font-size: 0.8rem;
+}
+
+.metrics-layout__handle {
+  padding: 4px 8px;
+  border: 1px solid #35507f;
+  border-radius: 8px;
+}
+
+.metrics-layout__grip {
+  flex: 1;
+  padding: 4px 0;
+  color: var(--text);
+  cursor: grab;
+  font-weight: 700;
+}
+
+.metrics-layout__grip:active {
+  cursor: grabbing;
+}
+
+@media (max-width: 1100px) {
+  .metrics-layout__card--compact {
+    grid-column: 1 / -1;
+  }
+}
+
 .metrics-business-inputs {
   display: grid;
   gap: 10px;

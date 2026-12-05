@@ -108,6 +108,8 @@ Manual odometer corrections are authoritative. DIMO OBD values are strong sugges
 
 ## Metrics
 
+Choose **Edit layout** to rearrange the dashboard cards. Drag a card by its handle, or use the arrow buttons on a keyboard or touch screen. **Save layout** keeps the order in this browser. **Reset order** restores the original order after you save it.
+
 Metrics help with:
 
 - utilization
