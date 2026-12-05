@@ -247,7 +247,8 @@ function MonthlyProfitLossChart({ trends }) {
       </div>
 
       {projection && <div className="metrics-pnl-chart__projection">
-        <strong>Projected {formatMonthLabel(projection.label)} {formatSignedCurrency(projection.profit)}</strong>
+        <span>{formatCurrencyCompact(projection.revenue)} revenue − {formatCurrencyCompact(projection.expenses)} expenses</span>
+        <span>{formatCurrency(projection.dailyRevenue)} revenue/day · {formatCurrency(projection.dailyExpenses)} expenses/day</span>
         <span>Based on {projection.elapsedDays} of {projection.totalDays} days</span>
       </div>}
 
@@ -256,6 +257,8 @@ function MonthlyProfitLossChart({ trends }) {
           const profit = Number(point?.profit ?? 0);
           const magnitude = Math.max(2, (Math.abs(profit) / maxAbsProfit) * 100);
           const projected = projection?.label === point.label ? projection.profit : null;
+          const projectedExtension = projected == null ? 0
+            : Math.max(0, Math.abs(projected) / maxAbsProfit * 100 - magnitude);
 
           return (
             <div
@@ -269,19 +272,24 @@ function MonthlyProfitLossChart({ trends }) {
                 point.expenses
               )} expenses)${projected == null ? "" : ` · Projected ${formatSignedCurrency(projected)}`}`}
             >
-              <div className={`metrics-pnl-chart__bar-track${projected == null ? "" : " has-projection"}`}>
+              <div className={`metrics-pnl-chart__bar-track${projectedExtension > 0 ? " has-projection" : ""}`}>
                 <span
                   className="metrics-pnl-chart__bar"
                   style={{ height: `${magnitude}%` }}
                   aria-hidden="true"
                 />
-                {projected != null && <span
+                {projectedExtension > 0 && <span
                   className="metrics-pnl-chart__bar metrics-pnl-chart__bar--projected"
-                  style={{ height: `${Math.max(2, Math.abs(projected) / maxAbsProfit * 100)}%` }}
+                  style={{ height: `${projectedExtension}%` }}
                   aria-hidden="true"
                 />}
               </div>
-              <strong>{formatSignedCurrency(profit)}</strong>
+              <div className="metrics-pnl-chart__net">
+                <strong>{projected == null ? formatSignedCurrency(profit) : formatCurrencyCompact(profit)}</strong>
+                {projected != null && <span className="metrics-pnl-chart__projected-net">
+                  ({formatCurrencyCompact(projected)} projected)
+                </span>}
+              </div>
               <span>{formatMonthLabel(point.label)}</span>
             </div>
           );
@@ -2519,13 +2527,13 @@ const mileageStats = useMemo(() => {
       {!loading && summary && (
         <>
           <MetricsDashboardLayout>
-          <MetricsLayoutCard layoutId="ratings" label="Guest ratings received">
+          <MetricsLayoutCard layoutId="ratings" label="Guest ratings">
             <MetricCard
-              label="Guest ratings received"
-              value={loading || summary?.guest_ratings_received == null ? "—" : formatNumber(summary.guest_ratings_received)}
-              subtitle={loading ? "Loading selected range" : summary?.guest_ratings_received == null
-                ? "Available after the saved report refreshes"
-                : "Recorded ratings for trips ending in this range"}
+              label="Guest ratings"
+              value={`${summary.guest_ratings_received == null ? "—" : formatNumber(summary.guest_ratings_received)} received · ${summary.guest_ratings_open == null ? "—" : formatNumber(summary.guest_ratings_open)} open`}
+              subtitle={summary.guest_ratings_open == null
+                ? "Open count available after the saved report refreshes"
+                : "Open trips in this range are still within the 10-day review window"}
             />
           </MetricsLayoutCard>
           <MetricsLayoutCard layoutId="daily-flow" label="Daily Flow" visible={Boolean(trends?.points?.length)}>

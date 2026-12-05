@@ -339,9 +339,33 @@ function sumBy(array, valueFn) {
   return (array || []).reduce((sum, item) => sum + toNumber(valueFn(item)), 0);
 }
 
+function countGuestRatings(trips, startDate, endDate, now = new Date()) {
+  const canceled = new Set(["canceled", "cancelled"]);
+  const started = new Set(["in_progress", "check_in", "awaiting_expenses", "complete"]);
+  const reviewCutoff = now.getTime() - 10 * 24 * 60 * 60 * 1000;
+  let received = 0;
+  let open = 0;
+
+  for (const trip of trips) {
+    const stage = trip.workflow_stage?.toLowerCase();
+    if (trip.deleted_at || trip.canceled_at || canceled.has(trip.trip_status?.toLowerCase()) || canceled.has(stage)) continue;
+    const end = Date.parse(trip.trip_end);
+    if (!Number.isFinite(end) || (startDate && end < startDate) || end > endDate) continue;
+
+    if (trip.guest_rating_received) {
+      received++;
+    } else if (end <= now && end > reviewCutoff && (trip.returned_at || trip.closed_out || started.has(stage))) {
+      open++;
+    }
+  }
+
+  return { received, open };
+}
+
 module.exports = {
   TOLL_COLLECTION_WAIT_HOURS,
   clampNonNegative,
+  countGuestRatings,
   getCalendarDaysInRange,
   getDateRange,
   getExpenseTotal,

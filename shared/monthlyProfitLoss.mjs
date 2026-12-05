@@ -37,5 +37,10 @@ export function projectCurrentMonthProfit(points, throughDate, now = new Date())
 
   const elapsedDays = through.getDate();
   const totalDays = new Date(through.getFullYear(), through.getMonth() + 1, 0).getDate();
-  return { label: point.label, profit: point.profit * totalDays / elapsedDays, elapsedDays, totalDays };
+  const dailyRevenue = point.revenue / elapsedDays;
+  const dailyExpenses = point.expenses / elapsedDays;
+  const revenue = dailyRevenue * totalDays;
+  const expenses = dailyExpenses * totalDays;
+  return { label: point.label, profit: revenue - expenses, revenue, expenses,
+    dailyRevenue, dailyExpenses, elapsedDays, totalDays };
 }

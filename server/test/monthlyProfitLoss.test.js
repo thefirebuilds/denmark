@@ -71,8 +71,11 @@ test('current-month projection uses the saved report cutoff and selected expense
   const included = buildMonthlyProfitLoss(report, false).points;
   const excluded = buildMonthlyProfitLoss(report, true).points;
   assert.deepEqual(projectCurrentMonthProfit(included, '2028-02-10', now), {
-    label: '2028-02-01', profit: -1160, elapsedDays: 10, totalDays: 29,
+    label: '2028-02-01', profit: -1160, revenue: 2900, expenses: 4060,
+    dailyRevenue: 100, dailyExpenses: 140, elapsedDays: 10, totalDays: 29,
   });
-  assert.equal(projectCurrentMonthProfit(excluded, '2028-02-10', now).profit, 580);
+  const withoutOnboarding = projectCurrentMonthProfit(excluded, '2028-02-10', now);
+  assert.equal(withoutOnboarding.dailyExpenses, 80);
+  assert.equal(withoutOnboarding.profit, 580);
   assert.equal(projectCurrentMonthProfit(included, '2028-01-31', now), null);
 });

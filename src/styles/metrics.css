@@ -693,7 +693,8 @@
   display: grid;
   grid-template-columns: repeat(12, minmax(48px, 1fr));
   gap: 9px;
-  align-items: end;
+  align-items: start;
+  align-content: end;
   min-height: 176px;
   overflow-x: auto;
   padding-bottom: 4px;
@@ -731,8 +732,13 @@
 }
 
 .metrics-pnl-chart__bar-track.has-projection {
-  gap: 4px;
-  padding-inline: 4px;
+  flex-direction: column-reverse;
+  align-items: center;
+  justify-content: flex-start;
+}
+
+.metrics-pnl-chart__bar-track.has-projection > .metrics-pnl-chart__bar:first-child {
+  border-radius: 0 0 2px 2px;
 }
 
 .metrics-pnl-chart__projection {
@@ -744,7 +750,15 @@
   font-size: 0.8rem;
 }
 
-.metrics-pnl-chart__projection strong {
+.metrics-pnl-chart__net {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: center;
+  gap: 3px 5px;
+}
+
+.metrics-pnl-chart__projected-net {
   color: #fde047;
 }
 
@@ -765,6 +779,8 @@
 
 .metrics-pnl-chart__month .metrics-pnl-chart__bar--projected,
 .metrics-pnl-chart__month.is-loss .metrics-pnl-chart__bar--projected {
+  min-height: 0;
+  border-radius: 8px 8px 0 0;
   background: linear-gradient(180deg, #fde047, #eab308);
   box-shadow: 0 0 12px rgba(234, 179, 8, 0.22);
 }

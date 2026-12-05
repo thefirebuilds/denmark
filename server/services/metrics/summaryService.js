@@ -6,6 +6,7 @@
 const pool = require("../../db");
 const { getTollSettlementPolicy, settlementState, QUIET_HOURS, BUFFER_HOURS } = require('../tolls/settlementWindow');
 const {
+  countGuestRatings,
   getCalendarDaysInRange,
   getDateRange,
   getExpenseTotal,
@@ -62,6 +63,7 @@ async function fetchTripsInRange(client, startDate, endDate) {
         t.workflow_stage,
         t.expense_status,
         t.completed_at,
+        t.returned_at,
         t.closed_out,
         t.closed_out_at,
         t.canceled_at,
@@ -1269,13 +1271,7 @@ async function getSummaryMetrics(rangeKey = "30d") {
 
   try {
     const trips = await fetchTripsInRange(client, startDate, endDate);
-    const canceledStatuses = ['canceled', 'cancelled'];
-    const guestRatingsReceived = trips.filter(trip => {
-      if (!trip.guest_rating_received || trip.deleted_at || trip.canceled_at) return false;
-      if ([trip.trip_status, trip.workflow_stage].some(status => canceledStatuses.includes(status?.toLowerCase()))) return false;
-      const end = new Date(trip.trip_end);
-      return (!startDate || end >= startDate) && end <= endDate;
-    }).length;
+    const guestRatings = countGuestRatings(trips, startDate, endDate);
     const previousTrips = previousRange.startDate
       ? await fetchTripsInRange(client, previousRange.startDate, previousRange.endDate)
       : [];
@@ -1767,7 +1763,8 @@ for (const charge of matchedTollCharges) {
 
       trip_count_overlapping: tripCountOverlapping,
       trip_count_prorated: roundNumber(tripCountProrated, 2),
-      guest_ratings_received: guestRatingsReceived,
+      guest_ratings_received: guestRatings.received,
+      guest_ratings_open: guestRatings.open,
       trip_miles: roundNumber(tripMiles, 1),
       trip_length_distribution: tripLengthDistribution,
 
