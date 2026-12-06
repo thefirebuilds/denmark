@@ -137,6 +137,7 @@ When available, OBD suggestions can help explain gaps but should not override ma
 - **Authentication**, **Messages & Inbox**, **Alerts**, and **Integrations** cover OAuth, IMAP intake, the notification bridge, SMS, and provider connections.
 - **Fleet**, **Trips & Dispatch**, **Maintenance**, and **Locations** cover vehicles, queue ordering, maintenance, telemetry, and geofences.
 - **Expenses**, **Marketplace**, **Website**, and **AI Prompts** cover categories, listing screening, public availability, and AI configuration.
+- **Website** shows when Denmark last compared the public availability feed with its own schedule. With the public availability integration enabled, Denmark checks every 15 minutes and adds a Messages notice if vehicle availability differs or the public feed cannot be read. **Push Now** verifies the result after publishing. A matching check clears the notice.
 - **Backup & Restore** and **Advanced / Logs** cover data recovery and server logs.
 
 ## Backup And Restore

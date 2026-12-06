@@ -1068,6 +1068,8 @@ function buildMessageBody(message) {
     return `Denmark cannot update ${calendar}. Google returned ${error}. Reconnect Google Calendar so trip changes can update calendar events.`;
   }
 
+  if (type === "website_availability_attention") return message.notification_body;
+
   if (type === "banking_reconciliation_required") {
     return message?.subject || "Bank transactions are ready for reconciliation.";
   }
@@ -1251,7 +1253,7 @@ function buildMessageSub(message) {
   if (type === "trip_overlap_detected") return "Trip overlap detected";
   if (type === "return_location_check") return "Verify return GPS";
   if (type === "vehicle_diagnostic_alert") return "Diagnostic alert";
-  if (type === "google_calendar_reconnect_required") return "Integration attention";
+  if (["google_calendar_reconnect_required", "website_availability_attention"].includes(type)) return "Integration attention";
   if (type === "banking_reconciliation_required") return "Expense reconciliation";
   if (type === "notification_unmatched") return "Urgent bridge/email mismatch";
   if (type === "guest_message_thread") {
@@ -3041,7 +3043,7 @@ async function handleExportGuestInspectionSheet(message) {
       const nextMessages = Array.isArray(messageItems)
         ? showingTripMessages
           ? actionableMessageItems
-          : actionableMessageItems.filter((message, index) => index < 10 || isCloseoutTask(message) || ["vehicle_diagnostic_alert", "collision_detected", "database_backup_ready", "database_backup_failed"].includes(message.type) || ["return_message_required", "booking_message_required", "review_message_required"].includes(message.type))
+          : actionableMessageItems.filter((message, index) => index < 10 || isCloseoutTask(message) || ["website_availability_attention", "vehicle_diagnostic_alert", "collision_detected", "database_backup_ready", "database_backup_failed"].includes(message.type) || ["return_message_required", "booking_message_required", "review_message_required"].includes(message.type))
         : [];
       const mergedMessages =
         useFastQueue && !showingTripMessages

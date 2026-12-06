@@ -74,6 +74,7 @@ let odometerRollupIntervalHandle = null;
 let telemetryRetentionInProgress = false;
 let telemetryRetentionIntervalHandle = null;
 let fleetAlertsIntervalHandle = null;
+let publicAvailabilityCheckIntervalHandle = null;
 
 const STARTUP_TASKS = [
   "plaid",
@@ -832,6 +833,18 @@ async function runPublicAvailabilityPush(reason = "interval") {
   await pushPublicAvailabilitySnapshotSafe(reason);
 }
 
+async function runPublicAvailabilityCheck() {
+  try {
+    if (shouldDeferForDbPressure("publicAvailability", "website check")) return;
+    const { checkPublicAvailability, getPublicFeedUrl } = require("./publicAvailabilityMonitor");
+    if (getPublicFeedUrl() && await isIntegrationEnabled("publicAvailability")) {
+      await checkPublicAvailability();
+    }
+  } catch (error) {
+    console.warn("[availability] website comparison failed:", error.code || error.name);
+  }
+}
+
 function startScheduler() {
   console.log("[scheduler] started");
   void logSystemActivity({
@@ -846,6 +859,10 @@ function startScheduler() {
   }).catch(() => null);
 
   const everyFifteenMinutesMs = 15 * 60 * 1000;
+  if (!publicAvailabilityCheckIntervalHandle) {
+    publicAvailabilityCheckIntervalHandle = scheduleIntervalTask("publicAvailabilityCheck",
+      everyFifteenMinutesMs, everyFifteenMinutesMs, runPublicAvailabilityCheck);
+  }
   if (!weeklyBackupIntervalHandle) {
     weeklyBackupController = new AbortController();
     weeklyBackupIntervalHandle = scheduleIntervalTask('weeklyDatabaseBackup', everyFifteenMinutesMs,
@@ -1000,6 +1017,8 @@ function startScheduler() {
 }
 
 function stopScheduler() {
+  stopScheduledInterval(publicAvailabilityCheckIntervalHandle);
+  publicAvailabilityCheckIntervalHandle = null;
   require('./database/weeklyBackup').weeklyBackupService().stop?.();
   weeklyBackupController?.abort();
   stopScheduledInterval(weeklyBackupIntervalHandle);

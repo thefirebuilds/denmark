@@ -7,6 +7,7 @@ const express = require("express");
 const pool = require("../db");
 const { TEMPLATE_KEY: GUEST_TEMPLATE_KEY, defaults: guestTemplateDefaults, VARIABLES: guestTemplateVariables, loadGuestMessageTemplates, saveGuestMessageTemplate } = require('../services/trips/guestMessageTemplates');
 const { getPublicAvailability } = require("../services/publicAvailability");
+const { checkPublicAvailability, getPublicFeedUrl, readMonitorStatus } = require("../services/publicAvailabilityMonitor");
 const {
   getPublicAvailabilityExportConfig,
   pushPublicAvailabilitySnapshot,
@@ -698,6 +699,10 @@ router.get("/public-availability-export", async (req, res) => {
       vehicleCount: vehicles.length,
       ...config,
       sampleVehicle,
+      monitor: {
+        configured: Boolean(getPublicFeedUrl()),
+        result: await readMonitorStatus(pool),
+      },
     });
   } catch (err) {
     console.error("GET /api/settings/public-availability-export failed:", err);
@@ -717,6 +722,9 @@ router.post("/public-availability-export/push", async (req, res) => {
     }
 
     const result = await pushPublicAvailabilitySnapshot();
+    await checkPublicAvailability({ afterPush: true }).catch(error => {
+      console.warn("[availability] post-push website comparison failed:", error.code || error.name);
+    });
 
     res.json({
       ok: true,

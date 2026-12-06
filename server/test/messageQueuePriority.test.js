@@ -117,6 +117,9 @@ test('fast queue returns guest and booking details while its diagnostic query is
     require: name => {
       if (name === 'express') return { Router: () => router };
       if (name === '../auth/middleware') return require('../auth/middleware');
+      if (name.endsWith('/publicAvailabilityMonitor')) return { readMonitorStatus: async () => ({
+        status: 'out_of_sync', vehicles: ['Belle'], checkedAt: '2026-12-06T22:45:00Z',
+      }) };
       if (name === '../db') return db;
       if (name.endsWith('/bankingReconciliationNotice')) return { onBankingReconciliationNoticeChanged() {} };
       if (name.endsWith('/tripUpdateEvents')) return { onTripUpdated() {} };
@@ -140,6 +143,7 @@ test('fast queue returns guest and booking details while its diagnostic query is
   assert.ok(payload.items.some(item => item.id === 1));
   assert.equal(payload.items.find(item => item.id === 2)?.pickup_location, '135 Fletcher Bend, Buda, TX');
   assert.match(payload.items.find(item => item.type === 'review_message_required')?.review_message_draft, /^Hi Jade,/);
+  assert.match(payload.items.find(item => item.type === 'website_availability_attention')?.notification_body, /Belle/);
   await flush();
   assert.equal(diagnosticCalls, 1);
   assert.equal(payload.diagnostics.checkedAt, null);

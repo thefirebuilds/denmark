@@ -6208,6 +6208,8 @@ function PublicExportSettingsPanel() {
   const pullEndpoint = exportInfo?.pull?.endpoint || "/api/public/availability";
   const cadence = Array.isArray(exportInfo?.cadence) ? exportInfo.cadence : [];
   const vehicleShape = exportInfo?.vehicleShape || {};
+  const monitor = exportInfo?.monitor;
+  const check = monitor?.result;
 
   return (
     <section className="panel settings-main-panel">
@@ -6237,6 +6239,17 @@ function PublicExportSettingsPanel() {
       </div>
 
       <div className="settings-form">
+        {monitor?.configured && <div className="settings-group">
+          <div className="settings-group-title">Public availability check</div>
+          <div className="settings-empty-state">
+            {check?.status === "in_sync" ? "The public feed matches Denmark." :
+              check?.status === "out_of_sync" ? `Availability differs for ${check.vehicles.join(", ")}.` :
+              check?.status === "unavailable" ? "The public feed could not be verified." :
+              "Waiting for the first scheduled check."}
+            {check?.checkedAt && <div>Last checked {new Date(check.checkedAt).toLocaleString()}</div>}
+            {check?.publishedAt && <div>Public snapshot generated {new Date(check.publishedAt).toLocaleString()}</div>}
+          </div>
+        </div>}
         <div className="settings-group">
           <div className="settings-group-title">How the website gets data</div>
           <div className="settings-empty-state">

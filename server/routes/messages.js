@@ -1,6 +1,7 @@
 const { getBookingMessageReminders, acknowledgeBookingMessage } = require('../services/trips/bookingMessageReminder');
 const { getReviewMessageReminders, acknowledgeReviewMessage, recordReviewRating } = require('../services/trips/reviewMessageReminder');
 const { requirePermission } = require('../auth/middleware');
+const { readMonitorStatus } = require('../services/publicAvailabilityMonitor');
 const { defaults: guestTemplateDefaults, loadGuestMessageTemplates } = require('../services/trips/guestMessageTemplates');
 const { mapCheckInNotice } = require('../services/trips/checkInNotice');
 const { POLICY_SQL, QUIET_HOURS } = require('../services/tolls/settlementWindow');
@@ -1420,6 +1421,7 @@ function messageQueueRank(item) {
   if (item.type === "daily_brief") return -2;
   if (item.type === "maintenance_brief") return -2;
   if (item.type === "google_calendar_reconnect_required") return -2;
+  if (item.type === "website_availability_attention") return -2;
   if (item.type === "return_location_check") return -2;
   if (item.type === "notification_unmatched") return -2;
   if (item.type === "vehicle_diagnostic_alert") return -2;
@@ -4690,6 +4692,18 @@ router.get("/", async (req, res) => {
     const googleCalendarReconnectResult = await timeQueueQuery(
       queueTimings, "googleCalendarReconnect", db.query(googleCalendarReconnectSql)
     );
+    const websiteMonitor = await readMonitorStatus(db);
+    const websiteNotices = websiteMonitor && websiteMonitor.status !== "in_sync" ? [{
+      id: `website-availability:${websiteMonitor.firstDetectedAt || websiteMonitor.checkedAt}`,
+      type: "website_availability_attention",
+      status: "read",
+      subject: websiteMonitor.status === "out_of_sync" ? "Website availability out of sync" : "Website availability could not be verified",
+      timestamp: websiteMonitor.firstDetectedAt || websiteMonitor.checkedAt,
+      notification_created_at: websiteMonitor.firstDetectedAt || websiteMonitor.checkedAt,
+      notification_body: websiteMonitor.status === "out_of_sync"
+        ? `The public site differs from Denmark for ${websiteMonitor.vehicles.join(", ")}. Use Settings → Website → Push Now to refresh and verify the public feed.`
+        : "Denmark could not read the public availability feed. Check the website and its availability export in Settings.",
+    }] : [];
 
 
     messagesResult.rows.forEach((row) => {
@@ -4816,6 +4830,7 @@ router.get("/", async (req, res) => {
     const queueItems = compactTripChangedNotices(
       compactGuestMessageThreads([
         ...googleCalendarReconnectResult.rows.map(mapGoogleCalendarReconnectNoticeRow),
+        ...websiteNotices,
         ...checkInResult.rows.map(row => mapCheckInNotice(row, new Date(), checkInLocations)).filter(Boolean),
         ...attachedHandoffNotices,
         ...returnMessageReminders,
@@ -4834,7 +4849,7 @@ router.get("/", async (req, res) => {
       ])
     )
       .sort(compareQueueItems)
-      .filter((item, index) => index < limit || ["closeout_required", "vehicle_diagnostic_alert", "return_message_required", "booking_message_required", "review_message_required", "database_backup_ready", "database_backup_failed"].includes(item.type));
+      .filter((item, index) => index < limit || ["website_availability_attention", "closeout_required", "vehicle_diagnostic_alert", "return_message_required", "booking_message_required", "review_message_required", "database_backup_ready", "database_backup_failed"].includes(item.type));
 
     setQueueTimingHeader(res, queueStartedAt, queueTimings);
     maybeLogQueueTimings(queueStartedAt, queueTimings, queueItems.length);
