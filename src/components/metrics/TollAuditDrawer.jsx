@@ -10,7 +10,7 @@ function formatCurrency(value) {
   });
 }
 
-function formatDateTime(value) {
+function formatDateTime(value, timeZone) {
   if (!value) return "--";
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return "--";
@@ -20,7 +20,24 @@ function formatDateTime(value) {
     year: "numeric",
     hour: "numeric",
     minute: "2-digit",
+    timeZone,
+    ...(timeZone && { timeZoneName: "short" }),
   });
+}
+
+function formatTollTripTiming(occurredAt, trip) {
+  if (!occurredAt || !trip.trip_start || !trip.trip_end) return null;
+  const occurred = new Date(occurredAt).getTime();
+  const start = new Date(trip.trip_start).getTime();
+  const end = new Date(trip.trip_end).getTime();
+  if (![occurred, start, end].every(Number.isFinite) || end < start) return null;
+
+  if (occurred >= start && occurred <= end) return "Within scheduled trip";
+  const beforeStart = occurred < start;
+  const minutes = (beforeStart ? start - occurred : occurred - end) / 60000;
+  const duration = minutes < 1 ? "Less than 1 min" : `${Math.floor(minutes)} min`;
+  const boundary = beforeStart ? "before scheduled start" : "after scheduled end";
+  return `${duration} ${boundary}${minutes > 60 ? " · More than 1 hour outside trip" : ""}`;
 }
 
 function formatRelativeTime(value) {
@@ -215,6 +232,33 @@ export default function TollAuditDrawer({
                           <span>{trip.post_billing_assignment_count} existing toll{trip.post_billing_assignment_count === 1 ? " was" : "s were"} assigned after billing</span>
                         ) : null}
                       </div>
+                      {trip.trip_start && trip.trip_end && (
+                        <div className="toll-audit-item__meta">
+                          Scheduled trip {formatDateTime(trip.trip_start, "America/Chicago")} to{" "}
+                          {formatDateTime(trip.trip_end, "America/Chicago")}
+                        </div>
+                      )}
+                      {trip.post_billing_charges?.length > 0 && (
+                        <ul className="toll-audit-item__charges">
+                          {trip.post_billing_charges.map((charge) => {
+                            const location = [charge.facility_name, charge.plaza_name].filter(Boolean).join(" · ");
+                            const timing = formatTollTripTiming(charge.trxn_at, trip);
+                            const occurredAt = charge.trxn_at
+                              ? formatDateTime(charge.trxn_at, "America/Chicago")
+                              : "Occurrence time unavailable";
+                            return (
+                              <li key={charge.toll_charge_id}>
+                                <div className="toll-audit-item__top">
+                                  <strong>{occurredAt}</strong>
+                                  <span>{formatCurrency(charge.amount)}</span>
+                                </div>
+                                {location && <div className="toll-audit-item__meta">{location}</div>}
+                                {timing && <div className="toll-audit-item__meta">{timing}</div>}
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      )}
                     </article>
                   ))}
                   {!postBilling.trips?.length ? (

@@ -2064,6 +2064,19 @@
   font-weight: 700;
 }
 
+.toll-audit-item__charges {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  color: #d4e2ff;
+  font-size: 0.8rem;
+}
+
+.toll-audit-item__charges li {
+  border-top: 1px solid rgba(42, 57, 93, 0.85);
+  padding: 6px 0;
+}
+
 .toll-audit-item__hint {
   color: #fde7a7;
   font-size: 0.74rem;

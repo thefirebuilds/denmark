@@ -768,6 +768,8 @@ async function fetchTollChargesForTripIds(client, tripIds) {
         tc.attributed_at,
         tc.attributed_by,
         tc.amount,
+        tc.facility_name,
+        tc.plaza_name,
         tc.review_status,
         tc.match_status,
         tc.matched_trip_id
@@ -989,7 +991,7 @@ async function getTollMetricsDetail(rangeKey = "30d") {
         tollTimingByTripId.get(Number(trip.id))?.last_hctra_arrival_at));
     }
 
-    function getTollAuditTiming(trip, invoice) {
+    function getTollAuditTiming(trip, invoice, { includeCharges = false } = {}) {
       const timing = tollTimingByTripId.get(Number(trip.id)) || {};
       const snapshot = billingSnapshotByTripId.get(Number(trip.id)) || null;
       const billedAt = snapshot?.billed_at || invoice?.charged_at || null;
@@ -1027,6 +1029,17 @@ async function getTollMetricsDetail(rangeKey = "30d") {
             0
           )
         ),
+        ...(includeCharges && {
+          post_billing_charges: (timing.charges || [])
+            .filter((charge) => postBillingCharges.includes(charge) || assignedAfterBilling.includes(charge))
+            .map((charge) => ({
+              toll_charge_id: charge.id,
+              trxn_at: charge.trxn_at,
+              amount: roundMoney(charge.amount),
+              facility_name: charge.facility_name,
+              plaza_name: charge.plaza_name,
+            })),
+        }),
         billing_snapshot_available: Boolean(snapshot),
         attributed_at_billing: snapshot
           ? roundMoney(snapshot.attributed_amount)
@@ -1139,7 +1152,7 @@ async function getTollMetricsDetail(rangeKey = "30d") {
           latestTollInvoiceByTripKey.get(`reservation:${trip.reservation_id}`) ||
           null;
         if (!invoice?.charged_at) return null;
-        const timing = getTollAuditTiming(trip, invoice);
+        const timing = getTollAuditTiming(trip, invoice, { includeCharges: true });
         if (
           !timing.post_billing_toll_count &&
           !timing.post_billing_assignment_count
