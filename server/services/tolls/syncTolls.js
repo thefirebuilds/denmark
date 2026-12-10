@@ -231,12 +231,12 @@ function automaticTollEligibilitySql(at) {
     AND COALESCE(LOWER(t.workflow_stage), '') <> 'canceled'
     AND COALESCE(LOWER(t.status), '') NOT IN ('canceled', 'cancelled')
     AND t.trip_start IS NOT NULL AND t.trip_end IS NOT NULL
-    AND ${at} >= t.trip_start
     AND CASE WHEN t.returned_at IS NOT NULL AND NULLIF(TRIM(t.return_detected_location), '') IS NOT NULL
       THEN ${at} < t.returned_at
       ELSE ${at} <= t.trip_end END
     AND (
-      EXISTS (SELECT 1 FROM trip_stage_history ready
+      ${at} >= t.trip_start
+      OR EXISTS (SELECT 1 FROM trip_stage_history ready
         WHERE ready.trip_id=t.id AND ready.next_stage='ready_for_handoff'
           AND ready.changed_at <= ${at}
           AND NOT EXISTS (SELECT 1 FROM trip_stage_history revoked
@@ -280,7 +280,6 @@ async function matchTrip(client, tollChargeId) {
         t.turo_vehicle_id
       FROM trips t
       WHERE t.turo_vehicle_id = $1
-        AND $2::timestamptz >= t.trip_start
         AND ($2::timestamptz <= t.trip_end OR $2::timestamptz < t.returned_at)
         AND ${automaticTollEligibilitySql('$2::timestamptz')}
       ORDER BY

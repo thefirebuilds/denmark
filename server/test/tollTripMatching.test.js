@@ -17,7 +17,8 @@ test('automatic toll matching uses occurrence time strictly within the reservati
     const result = await matchTrip({ query: async (sql, args) => {
       if (++calls === 1) return { rows: [{ trxn_at: at, turo_vehicle_id: 'vehicle-1', posted_at: '2026-11-08T12:00:00Z' }] };
       assert.deepEqual(Array.from(args), ['vehicle-1', at]);
-      assert.match(sql, /\$2::timestamptz >= t.trip_start/);
+      assert.match(sql, /AND \(\s*\$2::timestamptz >= t.trip_start\s*OR EXISTS/);
+      assert.doesNotMatch(sql, /AND \$2::timestamptz >= t.trip_start/);
       assert.match(sql, /ELSE \$2::timestamptz <= t.trip_end END/);
       assert.match(sql, /ready.next_stage='ready_for_handoff'/);
       assert.match(sql, /ready.changed_at <= \$2::timestamptz/);
@@ -66,23 +67,26 @@ test('handoff and return policy executes against actual histories, including del
     const at = hour => new Date('2026-10-28T01:00:00Z').getTime() + hour * 3600000;
     const eligible = db.prepare(`SELECT ${automaticTollEligibilitySql(':at')} AS eligible FROM trips t`);
     const scenarios = [
-      { name: 'not made ready', history: [], toll: 1, expected: false },
-      { name: 'ready early does not allow pre-booking tolls', history: [['ready_for_handoff', -2]], toll: -1.05, expected: false },
-      { name: 'not ready until after the toll', history: [['ready_for_handoff', 2]], toll: 1, expected: false },
-      { name: 'ready boundary inclusive', history: [['ready_for_handoff', 1]], toll: 1, expected: true },
+      { name: 'no readiness before scheduled start', history: [], toll: -1, expected: false },
+      { name: 'scheduled start applies without readiness', history: [], toll: 0, expected: true },
+      { name: 'early readiness moves start forward', history: [['ready_for_handoff', -2]], toll: -1.05, expected: true },
+      { name: 'before early readiness', history: [['ready_for_handoff', -2]], toll: -2.01, expected: false },
+      { name: 'scheduled start applies when marked ready late', history: [['ready_for_handoff', 2]], toll: 49 / 60, expected: true },
+      { name: 'early ready boundary inclusive', history: [['ready_for_handoff', -1]], toll: -1, expected: true },
       { name: 'import after completion retains historical eligibility', history: [['ready_for_handoff', -1], ['in_progress', 0], ['complete', 25]], toll: 1, expected: true },
       { name: 'just before early return', history: [['ready_for_handoff', -1]], returned: 2, location: 'Return lot', toll: 1.99, expected: true },
       { name: 'stop exactly at return', history: [['ready_for_handoff', -1]], returned: 2, location: 'Return lot', toll: 2, expected: false },
       { name: 'owner transfer after early return', history: [['ready_for_handoff', -1]], returned: 2, location: 'Return lot', toll: 3, expected: false },
       { name: 'known late return uses actual location return time', history: [['ready_for_handoff', -1]], returned: 26, location: 'Return lot', toll: 25, expected: true },
       { name: 'no location return retains scheduled-end cap', history: [['ready_for_handoff', -1]], returned: 26, location: '', toll: 25, expected: false },
-      { name: 'readiness revoked before toll', history: [['ready_for_handoff', 0], ['confirmed', 1]], toll: 2, expected: false },
-      { name: 'made ready again', history: [['ready_for_handoff', 0], ['confirmed', 1], ['ready_for_handoff', 2]], toll: 3, expected: true },
-      { name: 'revocation after occurrence does not erase prior eligibility', history: [['ready_for_handoff', 0], ['confirmed', 3]], toll: 2, expected: true },
-      { name: 'same-time revocation uses history ID order', history: [['ready_for_handoff', 0], ['confirmed', 0]], toll: 1, expected: false },
-      { name: 'same-time new readiness uses history ID order', history: [['confirmed', 0], ['ready_for_handoff', 0]], toll: 1, expected: true },
-      { name: 'current ready timestamp fallback with no history', history: [], stage: 'ready_for_handoff', updated: 0, toll: 1, expected: true },
-      { name: 'fallback cannot override recorded revocation', history: [['ready_for_handoff', 0], ['confirmed', 1]], stage: 'ready_for_handoff', updated: 0, toll: 2, expected: false },
+      { name: 'readiness revoked before early toll', history: [['ready_for_handoff', -3], ['confirmed', -2]], toll: -1, expected: false },
+      { name: 'revoked readiness falls back to scheduled start', history: [['ready_for_handoff', -3], ['confirmed', -2]], toll: 1, expected: true },
+      { name: 'made ready again', history: [['ready_for_handoff', -4], ['confirmed', -3], ['ready_for_handoff', -2]], toll: -1, expected: true },
+      { name: 'revocation after occurrence does not erase prior eligibility', history: [['ready_for_handoff', -3], ['confirmed', -1]], toll: -2, expected: true },
+      { name: 'same-time revocation uses history ID order', history: [['ready_for_handoff', -2], ['confirmed', -2]], toll: -1, expected: false },
+      { name: 'same-time new readiness uses history ID order', history: [['confirmed', -2], ['ready_for_handoff', -2]], toll: -1, expected: true },
+      { name: 'current ready timestamp fallback with no history', history: [], stage: 'ready_for_handoff', updated: -2, toll: -1, expected: true },
+      { name: 'fallback cannot override recorded revocation', history: [['ready_for_handoff', -3], ['confirmed', -2]], stage: 'ready_for_handoff', updated: -3, toll: -1, expected: false },
     ];
     for (const s of scenarios) {
       db.exec('DELETE FROM trips; DELETE FROM trip_stage_history;');
