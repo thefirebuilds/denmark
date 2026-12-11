@@ -1960,6 +1960,22 @@
   box-shadow: inset 0 0 0 1px rgba(96, 165, 250, 0.16);
 }
 
+.toll-audit-section--collapsible {
+  display: block;
+}
+
+.toll-audit-section--collapsible > summary {
+  cursor: pointer;
+}
+
+.toll-audit-section--collapsible > summary .toll-audit-section__meta {
+  margin-inline-start: 12px;
+}
+
+.toll-audit-section--collapsible[open] > summary {
+  margin-bottom: 10px;
+}
+
 .toll-audit-section__header {
   display: flex;
   align-items: baseline;

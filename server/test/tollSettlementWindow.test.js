@@ -78,15 +78,20 @@ test('toll drawer uses the enforced hold and quiet period instead of a separate 
     fetchTripsInRange: async () => [{ id: 42, trip_end: end, toll_total: 20,
       workflow_stage: 'awaiting_expenses', toll_review_status: 'pending' },
       { id: 43, trip_end: '2026-09-01T00:00:00Z', toll_charged_total: 4 },
-      { id: 44, closed_out: true, toll_charged_total: 4 }],
+      { id: 44, closed_out: true, toll_charged_total: 4 },
+      { id: 45, closed_out: true, trip_end: end, toll_charged_total: 3.79 }],
     fetchTollChargesInRange: async (_client, _start, _end, tripIds) => {
-      assert.deepEqual(Array.from(tripIds), [42, 43, 44]);
+      assert.deepEqual(Array.from(tripIds), [42, 43, 44, 45]);
       return [{ id: 4, amount: 7 }, { id: 1, matched_trip_id: 42,
       source: 'hctra_eztag', created_at: received, amount: 20 },
       { id: 2, matched_trip_id: 43, amount: 10 },
-      { id: 3, matched_trip_id: 44, amount: 10 }];
+      { id: 3, matched_trip_id: 44, amount: 10 },
+      { id: 5, matched_trip_id: 45, amount: 1.34, created_at: received, post_billing_covered_at: received },
+      { id: 6, matched_trip_id: 45, amount: 1.55, created_at: received },
+      { id: 7, matched_trip_id: 45, amount: 0.90, created_at: end }];
     },
-    fetchTollInvoiceMessages: async () => [], fetchLatestTollBillingSnapshots: async () => [],
+    fetchTollInvoiceMessages: async () => [],
+    fetchLatestTollBillingSnapshots: async () => [{ trip_id: 45, billed_at: '2026-10-05T00:00:00Z' }],
     getNormalizedTollStatus: record => record.toll_review_status,
     mapTollAuditCharge: record => record,
     roundMoney: metrics.roundMoney,
@@ -104,5 +109,11 @@ test('toll drawer uses the enforced hold and quiet period instead of a separate 
   assert.equal(detail.discrepancies.total_loss, 6);
   assert.equal(detail.discrepancies.trips[0].trip_id, 44);
   assert.equal(detail.unattributed.total_amount, 7);
-  assert.deepEqual(Array.from(detail.attributed_charges, charge => charge.matched_trip_id), [42, 43, 44]);
+  assert.deepEqual(Array.from(detail.attributed_charges, charge => charge.matched_trip_id), [42, 43, 44, 45, 45, 45]);
+  assert.equal(detail.post_billing.total_amount, 1.55);
+  const [review] = detail.post_billing.trips;
+  assert.equal(review.charged_toll_amount, 3.79);
+  assert.equal(review.attributed_toll_amount, 3.79);
+  assert.equal(review.unbilled_toll_amount, 0);
+  assert.deepEqual(Array.from(review.post_billing_charges, charge => charge.toll_charge_id), [6]);
 });

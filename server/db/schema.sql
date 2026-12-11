@@ -1211,7 +1211,8 @@ CREATE TABLE public.toll_charges (
     created_at timestamp with time zone DEFAULT now() NOT NULL,
     updated_at timestamp with time zone DEFAULT now() NOT NULL,
     attributed_at timestamp with time zone,
-    attributed_by text
+    attributed_by text,
+    post_billing_covered_at timestamp with time zone
 );
 
 

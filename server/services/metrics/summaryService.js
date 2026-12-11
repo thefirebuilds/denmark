@@ -650,6 +650,7 @@ async function fetchTollChargesInRange(client, startDate, endDate, tripIds = nul
         tc.updated_at,
         tc.attributed_at,
         tc.attributed_by,
+        tc.post_billing_covered_at,
         tc.amount,
         tc.license_plate,
         tc.license_state,
@@ -853,6 +854,7 @@ function mapTollAuditCharge(row) {
   return {
     toll_charge_id: row.id,
     trxn_at: row.trxn_at,
+    post_billing_covered_at: row.post_billing_covered_at ?? null,
     posted_at: row.posted_at,
     amount: roundMoney(row.amount),
     license_plate: row.license_plate || null,
@@ -990,6 +992,7 @@ async function getTollMetricsDetail(rangeKey = "30d") {
 
     function getTollAuditTiming(trip, invoice, { includeCharges = false } = {}) {
       const timing = tollTimingByTripId.get(Number(trip.id)) || {};
+      const charges = (timing.charges || []).filter((charge) => !includeCharges || !charge.post_billing_covered_at);
       const snapshot = billingSnapshotByTripId.get(Number(trip.id)) || null;
       const billedAt = snapshot?.billed_at || invoice?.charged_at || null;
       const billedMs = billedAt ? new Date(billedAt).getTime() : NaN;
@@ -997,7 +1000,7 @@ async function getTollMetricsDetail(rangeKey = "30d") {
         (snapshot?.toll_charge_ids || []).map((value) => Number(value))
       );
       const postBillingCharges = Number.isFinite(billedMs)
-        ? (timing.charges || []).filter((charge) => {
+        ? charges.filter((charge) => {
             const receivedMs = new Date(
               charge.created_at || charge.posted_at || charge.trxn_at || 0
             ).getTime();
@@ -1005,10 +1008,10 @@ async function getTollMetricsDetail(rangeKey = "30d") {
           })
         : [];
       const assignedAfterBilling = Number.isFinite(billedMs) && snapshot
-        ? (timing.charges || []).filter((charge) => {
+        ? charges.filter((charge) => {
             if (snapshotIds.has(Number(charge.id))) return false;
             const attributedMs = new Date(charge.attributed_at || 0).getTime();
-            const receivedMs = new Date(charge.created_at || 0).getTime();
+            const receivedMs = new Date(charge.created_at || charge.posted_at || charge.trxn_at || 0).getTime();
             return attributedMs > billedMs && receivedMs <= billedMs;
           })
         : [];
@@ -1027,7 +1030,7 @@ async function getTollMetricsDetail(rangeKey = "30d") {
           )
         ),
         ...(includeCharges && {
-          post_billing_charges: (timing.charges || [])
+          post_billing_charges: charges
             .filter((charge) => postBillingCharges.includes(charge) || assignedAfterBilling.includes(charge))
             .map((charge) => ({
               toll_charge_id: charge.id,
@@ -1146,12 +1149,13 @@ async function getTollMetricsDetail(rangeKey = "30d") {
         const invoice =
           tollInvoicesByTrip.get(`trip:${trip.id}`) ||
           null;
-        if (!invoice?.charged_at) return null;
+        if (!invoice?.charged_at && !billingSnapshotByTripId.get(Number(trip.id))?.billed_at) return null;
         const timing = getTollAuditTiming(trip, invoice, { includeCharges: true });
         if (
           !timing.post_billing_toll_count &&
           !timing.post_billing_assignment_count
         ) return null;
+        const attributedTollAmount = roundMoney(attributedTollTotalsByTripId.get(Number(trip.id)) || 0);
         return {
           trip_id: trip.id,
           reservation_id: trip.reservation_id || null,
@@ -1163,11 +1167,10 @@ async function getTollMetricsDetail(rangeKey = "30d") {
           trip_end: trip.trip_end || null,
           charged_toll_amount:
             trip.toll_charged_total == null
-              ? invoice.charged_toll_amount
+              ? invoice?.charged_toll_amount ?? null
               : roundMoney(trip.toll_charged_total),
-          attributed_toll_amount: roundMoney(
-            attributedTollTotalsByTripId.get(Number(trip.id)) || 0
-          ),
+          attributed_toll_amount: attributedTollAmount,
+          unbilled_toll_amount: getTripTollShortfall(trip, attributedTollAmount, invoice?.charged_toll_amount).amount,
           ...timing,
         };
       })

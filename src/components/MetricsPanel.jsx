@@ -1185,6 +1185,7 @@ export default function MetricsPanel() {
   const [tollAuditLoading, setTollAuditLoading] = useState(false);
   const [tollAuditError, setTollAuditError] = useState(null);
   const [assigningTollChargeId, setAssigningTollChargeId] = useState(null);
+  const [ignoringPostBillingTripId, setIgnoringPostBillingTripId] = useState(null);
   const [financialDetailOpen, setFinancialDetailOpen] = useState(false);
   const [financialDetailVehicle, setFinancialDetailVehicle] = useState(null);
   const [financialDetailFocus, setFinancialDetailFocus] = useState("expenses");
@@ -1624,6 +1625,28 @@ export default function MetricsPanel() {
     const data = JSON.parse(text);
     setTollAudit(data);
     return data;
+  }
+
+  async function handleIgnorePostBillingTrip(trip) {
+    setIgnoringPostBillingTripId(trip.trip_id);
+    setTollAuditError(null);
+    try {
+      const response = await fetch(`${API_BASE}/api/metrics/tolls/post-billing/${trip.trip_id}/covered`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ charge_ids: trip.post_billing_charges.map((charge) => charge.toll_charge_id) }),
+      });
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        if (response.status === 409) await reloadTollAuditDetail(selectedRange);
+        throw new Error(data.error || "Could not mark post-billing tolls covered");
+      }
+      await reloadTollAuditDetail(selectedRange);
+    } catch (err) {
+      setTollAuditError(err.message || "Could not mark post-billing tolls covered");
+    } finally {
+      setIgnoringPostBillingTripId(null);
+    }
   }
 
   async function handleAssignTollTrip(tollChargeId, selectedValue, currentTripId) {
@@ -4185,6 +4208,8 @@ const mileageStats = useMemo(() => {
         focus={tollAuditFocus}
         assigningChargeId={assigningTollChargeId}
         onAssignTrip={handleAssignTollTrip}
+        ignoringPostBillingTripId={ignoringPostBillingTripId}
+        onIgnorePostBillingTrip={handleIgnorePostBillingTrip}
         onClose={() => setTollAuditOpen(false)}
       />
 

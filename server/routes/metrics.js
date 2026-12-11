@@ -7,6 +7,7 @@
 const express = require("express");
 const pool = require("../db");
 const { refreshTripTollCaches } = require("../services/tolls/syncTolls");
+const { ensureTollAuditSchema } = require("../services/tolls/tollAuditService");
 const {
   getTollMetricsDetail,
 } = require("../services/metrics/summaryService");
@@ -83,6 +84,40 @@ router.get("/parking/home-transfers", savedMetricReport('homeTransfers'));
 // Retired: never generate AI briefings, including from stale clients.
 router.all(['/daily-brief', '/daily-brief/context', '/daily-brief/latest'], (req, res) => {
   res.status(410).json({ error: 'Daily business briefings have been retired.' });
+});
+
+router.put("/tolls/post-billing/:tripId/covered", async (req, res) => {
+  const tripId = Number(req.params.tripId);
+  const rawIds = req.body?.charge_ids;
+  const chargeIds = Array.isArray(rawIds) ? [...new Set(rawIds.map(Number))] : [];
+  if (!Number.isSafeInteger(tripId) || tripId <= 0 || !chargeIds.length ||
+    chargeIds.some((id) => !Number.isSafeInteger(id) || id <= 0)) {
+    return res.status(400).json({ error: "A trip and valid toll charge IDs are required" });
+  }
+
+  try {
+    await ensureTollAuditSchema();
+    const result = await pool.query(
+      `WITH current_charges AS (
+        SELECT id FROM toll_charges
+        WHERE matched_trip_id = $1 AND id = ANY($2::bigint[])
+        ORDER BY id FOR UPDATE
+      )
+      UPDATE toll_charges tc
+      SET post_billing_covered_at = COALESCE(tc.post_billing_covered_at, NOW())
+      FROM current_charges
+      WHERE tc.id = current_charges.id
+        AND (SELECT COUNT(*) FROM current_charges) = cardinality($2::bigint[])`,
+      [tripId, chargeIds]
+    );
+    if (result.rowCount !== chargeIds.length) {
+      return res.status(409).json({ error: "A toll assignment changed. Review the updated charges before ignoring them." });
+    }
+    return res.json({ ok: true });
+  } catch (err) {
+    console.error("Could not mark post-billing tolls covered:", err);
+    return res.status(500).json({ error: "Could not mark post-billing tolls covered" });
+  }
 });
 
 router.put("/tolls/charges/:tollChargeId/assign-trip", async (req, res) => {

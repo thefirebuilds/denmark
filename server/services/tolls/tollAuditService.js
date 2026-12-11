@@ -8,7 +8,8 @@ async function ensureTollAuditSchema(client = pool) {
       await client.query(`
         ALTER TABLE toll_charges
           ADD COLUMN IF NOT EXISTS attributed_at timestamptz,
-          ADD COLUMN IF NOT EXISTS attributed_by text;
+          ADD COLUMN IF NOT EXISTS attributed_by text,
+          ADD COLUMN IF NOT EXISTS post_billing_covered_at timestamptz;
 
         CREATE TABLE IF NOT EXISTS toll_charge_assignment_history (
           id bigserial PRIMARY KEY,
@@ -51,6 +52,7 @@ async function ensureTollAuditSchema(client = pool) {
           IF OLD.matched_trip_id IS DISTINCT FROM NEW.matched_trip_id THEN
             NEW.attributed_at = CASE WHEN NEW.matched_trip_id IS NULL THEN NULL ELSE NOW() END;
             NEW.attributed_by = COALESCE(NULLIF(current_setting('denmark.toll_assignment_actor', true), ''), 'system');
+            NEW.post_billing_covered_at = NULL;
             INSERT INTO toll_charge_assignment_history (
               toll_charge_id, previous_trip_id, next_trip_id, changed_at, changed_by
             ) VALUES (

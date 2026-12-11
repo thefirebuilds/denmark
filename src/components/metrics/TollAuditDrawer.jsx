@@ -120,6 +120,8 @@ export default function TollAuditDrawer({
   focus = "unattributed",
   assigningChargeId = null,
   onAssignTrip = null,
+  ignoringPostBillingTripId = null,
+  onIgnorePostBillingTrip = null,
   onClose,
 }) {
   const [selectedTripByCharge, setSelectedTripByCharge] = useState({});
@@ -154,7 +156,7 @@ export default function TollAuditDrawer({
 
   function renderAssignment(charge) {
     const selectedTrip = selectedTripByCharge[charge.toll_charge_id] || "";
-    const busy = assigningChargeId != null;
+    const busy = assigningChargeId != null || ignoringPostBillingTripId != null;
     return (
       <div className="toll-audit-assign">
         <label className="toll-audit-assign__label">
@@ -197,6 +199,7 @@ export default function TollAuditDrawer({
         </div>
         {location && <div className="toll-audit-item__meta">{location}</div>}
         {timing && <div className="toll-audit-item__meta">{timing}</div>}
+        {charge.post_billing_covered_at && <div className="toll-audit-item__meta">Reviewed as covered by billing</div>}
         {renderAssignment(charge)}
       </li>
     );
@@ -275,10 +278,10 @@ export default function TollAuditDrawer({
                           <div className="toll-audit-item__meta">{formatVehicleLabel(trip)}</div>
                         </div>
                         <div className="toll-audit-item__amount">
-                          +{formatCurrency(
+                          {formatCurrency(
                             Number(trip.post_billing_toll_amount || 0) +
                               Number(trip.post_billing_assignment_amount || 0)
-                          )}
+                          )} to review
                         </div>
                       </div>
                       <div className="toll-audit-item__details">
@@ -291,6 +294,17 @@ export default function TollAuditDrawer({
                           <span>{trip.post_billing_assignment_count} existing toll{trip.post_billing_assignment_count === 1 ? " was" : "s were"} assigned after billing</span>
                         ) : null}
                       </div>
+                      <div className="toll-audit-item__details toll-audit-item__details--financial">
+                        <span>Trip billed {trip.charged_toll_amount == null ? "—" : formatCurrency(trip.charged_toll_amount)}</span>
+                        <span>Attributed {formatCurrency(trip.attributed_toll_amount)}</span>
+                        {trip.charged_toll_amount != null && (
+                          <span className={`toll-audit-badge ${trip.unbilled_toll_amount > 0 ? "toll-audit-badge--loss" : "toll-audit-badge--clear"}`}>
+                            {trip.unbilled_toll_amount > 0
+                              ? `${formatCurrency(trip.unbilled_toll_amount)} above billed total`
+                              : "Attributed total covered"}
+                          </span>
+                        )}
+                      </div>
                       {trip.trip_start && trip.trip_end && (
                         <div className="toll-audit-item__meta">
                           Scheduled trip {formatDateTime(trip.trip_start, "America/Chicago")} to{" "}
@@ -298,34 +312,30 @@ export default function TollAuditDrawer({
                         </div>
                       )}
                       {trip.post_billing_charges?.length > 0 && (
-                        <ul className="toll-audit-item__charges">
-                          {trip.post_billing_charges.map(({ toll_charge_id }) => attributedById.get(toll_charge_id))
-                            .filter(Boolean).map(renderAttributedCharge)}
-                        </ul>
+                        <>
+                          <ul className="toll-audit-item__charges">
+                            {trip.post_billing_charges.map(({ toll_charge_id }) => attributedById.get(toll_charge_id))
+                              .filter(Boolean).map(renderAttributedCharge)}
+                          </ul>
+                          {onIgnorePostBillingTrip && (
+                            <div>
+                              <button
+                                type="button"
+                                className="toll-audit-assign__button"
+                                disabled={ignoringPostBillingTripId != null || assigningChargeId != null}
+                                onClick={() => onIgnorePostBillingTrip(trip)}
+                              >
+                                {ignoringPostBillingTripId === trip.trip_id ? "Saving..." : "Ignore · covered by billing"}
+                              </button>
+                            </div>
+                          )}
+                        </>
                       )}
                     </article>
                   ))}
                   {!postBilling.trips?.length ? (
-                    <div className="metrics-financial-empty">No tolls were received or assigned after guest billing in this range.</div>
+                    <div className="metrics-financial-empty">No post-billing toll changes to review in this range.</div>
                   ) : null}
-                </div>
-              </section>
-
-              <section className="toll-audit-section">
-                <div className="toll-audit-section__header">
-                  <div className="toll-audit-section__title">Assigned Toll Charges</div>
-                  <div className="toll-audit-section__meta">{attributedCharges.length} charges</div>
-                </div>
-                <div className="toll-audit-list">
-                  {Array.from(attributedByTrip, ([tripId, charges]) => (
-                    <details key={tripId} className="toll-audit-item">
-                      <summary>
-                        {formatTripLabel(charges[0].matched_trip)} · {formatVehicleLabel(charges[0])} · {charges.length} charges
-                      </summary>
-                      <ul className="toll-audit-item__charges">{charges.map(renderAttributedCharge)}</ul>
-                    </details>
-                  ))}
-                  {!attributedCharges.length && <div className="metrics-financial-empty">No assigned toll charges in this range.</div>}
                 </div>
               </section>
 
@@ -555,6 +565,24 @@ export default function TollAuditDrawer({
                   ) : null}
                 </div>
               </section>
+
+              <details className="toll-audit-section toll-audit-section--collapsible">
+                <summary>
+                  <span className="toll-audit-section__title">Assigned Toll Charges</span>
+                  <span className="toll-audit-section__meta">{attributedCharges.length} charges</span>
+                </summary>
+                <div className="toll-audit-list">
+                  {Array.from(attributedByTrip, ([tripId, charges]) => (
+                    <details key={tripId} className="toll-audit-item">
+                      <summary>
+                        {formatTripLabel(charges[0].matched_trip)} · {formatVehicleLabel(charges[0])} · {charges.length} charges
+                      </summary>
+                      <ul className="toll-audit-item__charges">{charges.map(renderAttributedCharge)}</ul>
+                    </details>
+                  ))}
+                  {!attributedCharges.length && <div className="metrics-financial-empty">No assigned toll charges in this range.</div>}
+                </div>
+              </details>
             </>
           )}
         </div>
