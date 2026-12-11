@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 
-require("dotenv").config({ path: "../.env" });
+require("dotenv").config({ path: require("node:path").join(__dirname, "../.env") });
 
 const pool = require("../server/db");
 const {
@@ -10,11 +10,13 @@ const {
 
 async function main() {
   const { rows } = await pool.query(`
-    SELECT id, trip_id, subject, normalized_text_body
-    FROM messages
-    WHERE trip_id IS NOT NULL
-      AND message_type = 'reimbursement_invoice'
-    ORDER BY message_timestamp DESC NULLS LAST, created_at DESC NULLS LAST, id DESC
+    SELECT t.id AS trip_id, m.subject, m.normalized_text_body
+    FROM messages m
+    JOIN trips t ON m.trip_id = t.id
+      OR (m.trip_id IS NULL AND m.reservation_id = t.reservation_id)
+    WHERE m.message_type = 'reimbursement_invoice'
+      AND t.deleted_at IS NULL
+    ORDER BY COALESCE(m.message_timestamp, m.created_at) ASC NULLS FIRST, m.id ASC
   `);
 
   let applied = 0;

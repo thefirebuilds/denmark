@@ -14,6 +14,7 @@ const { getHomeMaintenanceNotices } = require("../services/maintenance/homeMaint
 const { isDisputedReimbursement, getReimbursementPaymentStatus } = require("../services/reimbursementStatus");
 const { getDeploymentInfo } = require("../deploymentInfo");
 const { extractTripLocationsFromText } = require("../services/saveMessage");
+const { extractTollAmountFromText, withTripTollInvoiceTotal } = require("../services/tollInvoiceTotals");
 const {
   getBridgeAlertSettings,
   isAndroidBridgeEnabled,
@@ -280,7 +281,8 @@ async function reconcileReadReimbursementInvoices(messageIds = []) {
       LEFT JOIN trips t
         ON t.id = m.trip_id
         OR (
-          m.reservation_id IS NOT NULL
+          m.trip_id IS NULL
+          AND m.reservation_id IS NOT NULL
           AND t.reservation_id IS NOT NULL
           AND m.reservation_id = t.reservation_id
         )
@@ -295,7 +297,7 @@ async function reconcileReadReimbursementInvoices(messageIds = []) {
 
   for (const row of rows) {
     if (isDisputedReimbursement(row.subject, row.normalized_text_body)) continue;
-    const tolls = extractInvoiceAmount(row.normalized_text_body, "Tolls");
+    const tolls = extractTollAmountFromText(row.normalized_text_body);
     const refueling = extractInvoiceAmount(row.normalized_text_body, "Refueling");
     const refuelingFee = extractInvoiceAmount(
       row.normalized_text_body,
@@ -308,7 +310,7 @@ async function reconcileReadReimbursementInvoices(messageIds = []) {
 
     if (tolls == null && fuelTotal == null) continue;
 
-    const result = await db.query(
+    const updateTrip = (client, tollTotal) => client.query(
       `
         UPDATE trips
         SET
@@ -342,8 +344,11 @@ async function reconcileReadReimbursementInvoices(messageIds = []) {
           updated_at = NOW()
         WHERE id = $1
       `,
-      [row.matched_trip_id, tolls, fuelTotal]
+      [row.matched_trip_id, tollTotal, fuelTotal]
     );
+    const result = tolls == null
+      ? await updateTrip(db, null)
+      : await withTripTollInvoiceTotal(db, row.matched_trip_id, updateTrip);
 
     updatedTrips += result.rowCount || 0;
   }

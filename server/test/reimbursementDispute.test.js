@@ -30,6 +30,44 @@ test('no-response duplicate suppression requires a charged sibling, matching tri
 });
 const path = require("node:path");
 const { isDisputedReimbursement } = require("../services/reimbursementStatus");
+const { summarizeTollInvoices, withTripTollInvoiceTotal } = require("../services/tollInvoiceTotals");
+
+test("separate toll invoices accumulate, including equal bills and paired automatic notices", async () => {
+  const invoice = (subject, day, tolls = "2.24", total = tolls) => ({
+    subject,
+    normalized_text_body: `Tolls\n$${tolls}\nTotal charge - $${total}`,
+    message_timestamp: `2026-12-${day}T12:00:00Z`,
+  });
+  const charged = "Guest has been charged for your reimbursement invoice";
+  const rows = [
+    invoice(charged, "11", "1.50", "11.50"),
+    invoice("Guest has disputed your reimbursement invoice", "10", "30.00"),
+    invoice(charged, "09"),
+    invoice("Guest has not responded to your reimbursement invoice", "09"),
+    invoice(charged, "08"),
+  ];
+  assert.deepEqual(summarizeTollInvoices(rows), {
+    charged_toll_amount: 5.98,
+    charged_at: rows[0].message_timestamp,
+  });
+  const queries = [];
+  const client = {
+    async query(sql) {
+      queries.push(sql);
+      return { rows };
+    },
+    release() { queries.push("release"); },
+  };
+  const pool = { connect: async () => client };
+  for (let replay = 0; replay < 2; replay++) {
+    await withTripTollInvoiceTotal(pool, 1, async (transaction, total) => {
+      assert.equal(transaction, client);
+      assert.equal(total, 5.98);
+      assert.match(queries.at(-2), /FOR UPDATE/);
+    });
+    assert.deepEqual(queries.slice(-2), ["COMMIT", "release"]);
+  }
+});
 
 test("dispute in subject or body is detected", () => {
   assert.equal(isDisputedReimbursement("Debra disputed your reimbursement invoice", "Refueling - $9.96"), true);

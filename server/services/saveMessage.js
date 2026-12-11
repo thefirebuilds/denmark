@@ -656,11 +656,7 @@ function extractInvoiceAmount(text, label) {
   return null;
 }
 
-function extractTollAmountFromText(normalizedTextBody) {
-  const text = String(normalizedTextBody || "");
-  const match = text.match(/tolls?\s*-\s*\$([0-9,]+(?:\.\d{2})?)/i);
-  return match ? parseMoney(match[1]) : null;
-}
+const { extractTollAmountFromText, withTripTollInvoiceTotal } = require("./tollInvoiceTotals");
 
 function extractFuelReimbursementFromText(normalizedTextBody) {
   const text = String(normalizedTextBody || "");
@@ -683,10 +679,6 @@ function extractFuelReimbursementFromText(normalizedTextBody) {
 
 const { isDisputedReimbursement } = require("./reimbursementStatus");
 
-function reimbursementLooksLikeTollInvoice(normalizedTextBody) {
-  return /tolls?\s*-\s*\$[0-9]/i.test(String(normalizedTextBody || ""));
-}
-
 async function applyTripCloseoutSignalsFromMessage({
   tripId,
   messageType,
@@ -706,10 +698,10 @@ async function applyTripCloseoutSignalsFromMessage({
   if (isDisputedReimbursement(subject, normalizedTextBody)) return;
 
   const tollAmount = extractTollAmountFromText(normalizedTextBody);
-  const tollInvoice = reimbursementLooksLikeTollInvoice(normalizedTextBody);
+  const tollInvoice = tollAmount != null;
   const fuelInvoice = extractFuelReimbursementFromText(normalizedTextBody);
 
-  await pool.query(
+  const updateTrip = (client, tollTotal) => client.query(
     `
       UPDATE trips
       SET
@@ -738,10 +730,16 @@ async function applyTripCloseoutSignalsFromMessage({
         updated_at = NOW()
       WHERE id = $1
     `,
-    [tripId, tollInvoice, tollAmount, fuelInvoice?.fuelTotal ?? null]
+    [tripId, tollInvoice, tollTotal, fuelInvoice?.fuelTotal ?? null]
   );
 
   if (tollInvoice) {
+    await withTripTollInvoiceTotal(pool, tripId, updateTrip);
+  } else {
+    await updateTrip(pool, null);
+  }
+
+  if (tollInvoice && invoiceMessageId != null) {
     await captureTripTollBillingSnapshot({
       tripId,
       invoiceMessageId,

@@ -4,6 +4,7 @@
 // ------------------------------------------------------------
 
 const pool = require("../../db");
+const { summarizeTollInvoices } = require("../tollInvoiceTotals");
 const { getTollSettlementPolicy, settlementState, QUIET_HOURS, BUFFER_HOURS } = require('../tolls/settlementWindow');
 const {
   countGuestRatings,
@@ -308,18 +309,6 @@ function getNormalizedTollStatus(trip) {
   return String(trip?.toll_review_status || "")
     .trim()
     .toLowerCase();
-}
-
-function parseMoney(value) {
-  if (!value) return null;
-  const n = Number(String(value).replace(/,/g, ""));
-  return Number.isNaN(n) ? null : n;
-}
-
-function extractTollAmountFromText(normalizedTextBody) {
-  const text = String(normalizedTextBody || "");
-  const match = text.match(/tolls?\s*-\s*\$([0-9,]+(?:\.\d{2})?)/i);
-  return match ? parseMoney(match[1]) : null;
 }
 
 function getTripTuroOutputValue(trip) {
@@ -802,28 +791,29 @@ async function fetchTollInvoiceMessages(client, tripIds, reservationIds) {
 
   if (validTripIds.length) {
     params.push(validTripIds);
-    targetConditions.push(`trip_id = ANY($${params.length}::int[])`);
+    targetConditions.push(`t.id = ANY($${params.length}::int[])`);
   }
 
   if (validReservationIds.length) {
     params.push(validReservationIds);
-    targetConditions.push(`reservation_id = ANY($${params.length}::bigint[])`);
+    targetConditions.push(`t.reservation_id = ANY($${params.length}::bigint[])`);
   }
 
   const { rows } = await client.query(
     `
       SELECT
-        id,
-        trip_id,
-        reservation_id,
-        subject,
-        normalized_text_body,
-        message_timestamp,
-        created_at
-      FROM messages
-      WHERE message_type = 'reimbursement_invoice'
+        t.id AS trip_id,
+        t.reservation_id,
+        m.subject,
+        m.normalized_text_body,
+        m.message_timestamp,
+        m.created_at
+      FROM trips t
+      JOIN messages m ON m.trip_id = t.id
+        OR (m.trip_id IS NULL AND m.reservation_id = t.reservation_id)
+      WHERE m.message_type = 'reimbursement_invoice'
         AND (${targetConditions.join(" OR ")})
-      ORDER BY COALESCE(message_timestamp, created_at) DESC, id DESC
+      ORDER BY COALESCE(m.message_timestamp, m.created_at) DESC, m.id DESC
     `,
     params
   );
@@ -905,23 +895,27 @@ function mapUnattributedTollCharge(row) {
   };
 }
 
-function indexTollInvoices(messages) {
-  const invoices = new Map();
+function indexTollInvoices(messages, snapshots = new Map()) {
+  const byTrip = new Map();
   for (const message of messages) {
-    const tollAmount = extractTollAmountFromText(message.normalized_text_body);
-    if (tollAmount == null || tollAmount < 0) continue;
-
-    const invoice = {
-      charged_toll_amount: roundMoney(tollAmount),
-      charged_at: message.message_timestamp || message.created_at || null,
-    };
-    const keys = [
-      message.trip_id && `trip:${message.trip_id}`,
-      message.reservation_id && `reservation:${message.reservation_id}`,
-    ];
-    for (const key of keys) {
-      if (key && !invoices.has(key)) invoices.set(key, invoice);
+    const group = byTrip.get(message.trip_id) || [];
+    group.push(message);
+    byTrip.set(message.trip_id, group);
+  }
+  const invoices = new Map();
+  for (const [tripId, group] of byTrip) {
+    const invoice = summarizeTollInvoices(group);
+    if (!invoice) continue;
+    const snapshot = snapshots.get(Number(tripId));
+    if (snapshot) {
+      const cutoff = new Date(snapshot.billed_at).getTime();
+      const atBilling = summarizeTollInvoices(group.filter((message) => {
+        const date = message.message_timestamp || message.created_at;
+        return date && new Date(date).getTime() <= cutoff;
+      }));
+      invoice.cumulative_at_billing = atBilling?.charged_toll_amount ?? null;
     }
+    invoices.set(`trip:${tripId}`, invoice);
   }
   return invoices;
 }
@@ -954,7 +948,7 @@ async function getTollMetricsDetail(rangeKey = "30d") {
       billingSnapshots.map((snapshot) => [Number(snapshot.trip_id), snapshot])
     );
 
-    const latestTollInvoiceByTripKey = indexTollInvoices(tollInvoiceMessages);
+    const tollInvoicesByTrip = indexTollInvoices(tollInvoiceMessages, billingSnapshotByTripId);
 
     const attributedTollTotalsByTripId = new Map();
     const tollTimingByTripId = new Map();
@@ -1048,7 +1042,8 @@ async function getTollMetricsDetail(rangeKey = "30d") {
           ? Number(snapshot.unresolved_vehicle_window_count || 0)
           : null,
         discrepancy_at_billing: snapshot
-          ? Number(snapshot.attributed_amount || 0) - Number(snapshot.billed_amount || 0) > 0.009
+          ? Number(snapshot.attributed_amount || 0) -
+            Number(invoice?.cumulative_at_billing ?? snapshot.billed_amount ?? 0) > 0.009
           : null,
       };
     }
@@ -1056,8 +1051,7 @@ async function getTollMetricsDetail(rangeKey = "30d") {
     const outstandingTrips = trips
       .map((trip) => {
         const invoice =
-          latestTollInvoiceByTripKey.get(`trip:${trip.id}`) ||
-          latestTollInvoiceByTripKey.get(`reservation:${trip.reservation_id}`) ||
+          tollInvoicesByTrip.get(`trip:${trip.id}`) ||
           null;
         const attributedTollAmount = roundMoney(
           attributedTollTotalsByTripId.get(Number(trip.id)) || 0
@@ -1103,8 +1097,7 @@ async function getTollMetricsDetail(rangeKey = "30d") {
     const discrepancyTrips = trips
       .map((trip) => {
         const invoice =
-          latestTollInvoiceByTripKey.get(`trip:${trip.id}`) ||
-          latestTollInvoiceByTripKey.get(`reservation:${trip.reservation_id}`) ||
+          tollInvoicesByTrip.get(`trip:${trip.id}`) ||
           null;
         const recovered = isTripTollRecovered(trip);
         const attributedTollAmount = roundMoney(
@@ -1148,8 +1141,7 @@ async function getTollMetricsDetail(rangeKey = "30d") {
     const postBillingTrips = trips
       .map((trip) => {
         const invoice =
-          latestTollInvoiceByTripKey.get(`trip:${trip.id}`) ||
-          latestTollInvoiceByTripKey.get(`reservation:${trip.reservation_id}`) ||
+          tollInvoicesByTrip.get(`trip:${trip.id}`) ||
           null;
         if (!invoice?.charged_at) return null;
         const timing = getTollAuditTiming(trip, invoice, { includeCharges: true });
@@ -1633,7 +1625,7 @@ for (const charge of matchedTollCharges) {
     let tollsAttributedOutstanding = 0;
     let tollsUnderbilledLoss = 0;
     for (const trip of trips) {
-      const invoice = invoices.get(`trip:${trip.id}`) || invoices.get(`reservation:${trip.reservation_id}`);
+      const invoice = invoices.get(`trip:${trip.id}`);
       const { amount, closed } = getTripTollShortfall(trip, attributedByTripId.get(Number(trip.id)), invoice?.charged_toll_amount);
       if (closed) tollsUnderbilledLoss += amount;
       else tollsAttributedOutstanding += amount;
