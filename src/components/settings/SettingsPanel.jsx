@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import QRCode from "qrcode";
 import GuestMessageTemplatesPanel from "./GuestMessageTemplatesPanel";
+import { pushPublicAvailabilityExport } from "../../utils/publicAvailabilityExport";
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || "";
 
@@ -6167,25 +6168,7 @@ function PublicExportSettingsPanel() {
       setPushing(true);
       setMessage("");
 
-      const res = await fetch(
-        `${API_BASE}/api/settings/public-availability-export/push`,
-        {
-          method: "POST",
-        }
-      );
-      const json = await res.json().catch(() => ({}));
-
-      if (!res.ok) {
-        const details = json?.details;
-        const detailText = details?.status
-          ? ` (${details.status}${
-              details.bodyPreview ? `: ${details.bodyPreview}` : ""
-            })`
-          : "";
-        throw new Error(
-          `${json?.error || "Failed to push website export"}${detailText}`
-        );
-      }
+      const json = await pushPublicAvailabilityExport();
 
       setMessage(
         `Pushed availability snapshot at ${new Date(

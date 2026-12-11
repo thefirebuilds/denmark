@@ -4706,8 +4706,8 @@ router.get("/", async (req, res) => {
       timestamp: websiteMonitor.firstDetectedAt || websiteMonitor.checkedAt,
       notification_created_at: websiteMonitor.firstDetectedAt || websiteMonitor.checkedAt,
       notification_body: websiteMonitor.status === "out_of_sync"
-        ? `The public site differs from Denmark for ${websiteMonitor.vehicles.join(", ")}. Use Settings → Website → Push Now to refresh and verify the public feed.`
-        : "Denmark could not read the public availability feed. Check the website and its availability export in Settings.",
+        ? `The public site differs from Denmark for ${websiteMonitor.vehicles.join(", ")}.`
+        : "Denmark could not read the public availability feed.",
     }] : [];
 
 

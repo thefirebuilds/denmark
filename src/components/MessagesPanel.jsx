@@ -11,6 +11,7 @@ import { Fragment, useEffect, useRef, useState } from "react";
 import GuestReplyComposer from "./GuestReplyComposer";
 import GuestMessageBody, { GuestMessageThread } from "./GuestMessageBody";
 import { splitGuestMessage } from "../utils/guestMessageDisplay";
+import { pushPublicAvailabilityExport } from "../utils/publicAvailabilityExport";
 import ReturnMessageDraft from "./ReturnMessageDraft";
 import { getBookingContext } from "../../shared/bookingContext.mjs";
 import { toPng } from "html-to-image";
@@ -1944,6 +1945,7 @@ export default function MessagesPanel({
     initialLoadComplete ? new Date().toISOString() : null
   );
   const [error, setError] = useState("");
+  const [websitePush, setWebsitePush] = useState(null);
   const [newMessageIds, setNewMessageIds] = useState([]);
   const [unreadCount, setUnreadCount] = useState(Number(initialUnreadCount || 0));
   const [androidBridgeEnabled, setAndroidBridgeEnabled] = useState(true);
@@ -2986,6 +2988,26 @@ async function handleExportGuestInspectionSheet(message) {
     }
   }
 
+  async function pushWebsiteAvailability() {
+    setWebsitePush({ pending: true });
+    try {
+      const { verification } = await pushPublicAvailabilityExport();
+      if (verification?.status === "in_sync") {
+        setWebsitePush({ verified: true, text: "Website availability pushed and verified." });
+      } else if (verification?.status === "out_of_sync") {
+        setWebsitePush({
+          text: `Availability pushed. The public site still differs for ${verification.vehicles.join(", ")}.`,
+        });
+      } else {
+        setWebsitePush({ text: "Availability pushed. The public feed could not be verified." });
+      }
+      forceMessageQueueRefreshRef.current = true;
+      await loadMessages(false, { forceFull: true });
+    } catch (err) {
+      setWebsitePush({ text: err.message || "Failed to push website availability." });
+    }
+  }
+
   async function loadMessages(isInitialLoad = false, { forceFull = false } = {}) {
     const scope = `${messageMode}:${selectedTrip?.id || ""}:${selectedTrip?.closed_out || false}`;
     if (messageRequestRef.current?.scope === scope && !forceFull) return;
@@ -3611,6 +3633,7 @@ async function handleExportGuestInspectionSheet(message) {
         {loading && <div className="message-empty">Loading messages…</div>}
 
         {!loading && error && <div className="message-empty">{error}</div>}
+        {websitePush?.verified && <div className="message-empty" role="status">{websitePush.text}</div>}
 
         {!loading && !error && messages.length === 0 && (
           <div className="message-empty">
@@ -3799,6 +3822,22 @@ async function handleExportGuestInspectionSheet(message) {
                         ? message.latest_guest_message || message.guest_message || buildMessageBody(message)
                         : buildMessageBody(message)} />
                       : buildMessageBody(message)}
+                  </div>
+                )}
+                {(message.type || message.message_type) === "website_availability_attention" && (
+                  <div className="message-actions">
+                    <button
+                      type="button"
+                      className="message-action"
+                      disabled={websitePush?.pending}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        void pushWebsiteAvailability();
+                      }}
+                    >
+                      {websitePush?.pending ? "Pushing and verifying…" : "Push Now"}
+                    </button>
+                    {!websitePush?.verified && websitePush?.text && <small role="status">{websitePush.text}</small>}
                   </div>
                 )}
                 {(message.type || message.message_type) === 'database_backup_ready' && <div className="message-actions">

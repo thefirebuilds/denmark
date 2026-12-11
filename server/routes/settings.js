@@ -722,14 +722,16 @@ router.post("/public-availability-export/push", async (req, res) => {
     }
 
     const result = await pushPublicAvailabilitySnapshot();
-    await checkPublicAvailability({ afterPush: true }).catch(error => {
+    const verification = await checkPublicAvailability({ afterPush: true }).catch(error => {
       console.warn("[availability] post-push website comparison failed:", error.code || error.name);
+      return null;
     });
 
     res.json({
       ok: true,
       pushedAt: new Date().toISOString(),
       result,
+      verification,
     });
   } catch (err) {
     console.error("POST /api/settings/public-availability-export/push failed:", err);
