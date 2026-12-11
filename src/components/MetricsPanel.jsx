@@ -1626,7 +1626,7 @@ export default function MetricsPanel() {
     return data;
   }
 
-  async function handleAssignTollTrip(tollChargeId, selectedValue) {
+  async function handleAssignTollTrip(tollChargeId, selectedValue, currentTripId) {
     try {
       setAssigningTollChargeId(tollChargeId);
       setTollAuditError(null);
@@ -1635,6 +1635,7 @@ export default function MetricsPanel() {
       const body = isOffTrip
         ? { disposition: "off_trip", trip_id: "__off_trip__" }
         : { trip_id: Number(selectedValue) };
+      body.expected_trip_id = currentTripId == null ? null : Number(currentTripId);
 
       const response = await fetch(
         `${API_BASE}/api/metrics/tolls/charges/${tollChargeId}/assign-trip`,
@@ -1651,6 +1652,7 @@ export default function MetricsPanel() {
       const text = await response.text();
       const data = text ? JSON.parse(text) : null;
       if (!response.ok) {
+        if (response.status === 409) await reloadTollAuditDetail(selectedRange);
         throw new Error(data?.error || "Failed to assign toll charge");
       }
 
@@ -1661,6 +1663,7 @@ export default function MetricsPanel() {
         }),
         reloadTollAuditDetail(selectedRange),
       ]);
+      return true;
     } catch (err) {
       setTollAuditError(err.message || "Failed to assign toll charge");
     } finally {

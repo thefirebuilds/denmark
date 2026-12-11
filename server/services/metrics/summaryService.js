@@ -628,19 +628,22 @@ function getLargestIncomeReconciliationGap(buckets) {
   }, null);
 }
 
-async function fetchTollChargesInRange(client, startDate, endDate) {
+async function fetchTollChargesInRange(client, startDate, endDate, tripIds = null) {
   const params = [endDate];
   const dateClause = startDate
-    ? `WHERE tc.trxn_at >= $2::timestamptz
-        AND tc.trxn_at <= $1::timestamptz`
-    : `WHERE tc.trxn_at <= $1::timestamptz`;
+    ? `tc.trxn_at >= $2::timestamptz AND tc.trxn_at <= $1::timestamptz`
+    : `tc.trxn_at <= $1::timestamptz`;
 
   if (startDate) params.push(startDate);
+  const assignedClause = tripIds
+    ? `OR tc.matched_trip_id = ANY($${params.push(tripIds)}::bigint[])`
+    : "";
 
   const { rows } = await client.query(
     `
       SELECT
         tc.id,
+        tc.source,
         tc.trxn_at,
         tc.posted_at,
         tc.created_at,
@@ -698,7 +701,7 @@ async function fetchTollChargesInRange(client, startDate, endDate) {
               'workflow_stage', ranked.workflow_stage,
               'hours_from_start', ranked.hours_from_start
             )
-            ORDER BY ranked.hours_from_start ASC, ranked.trip_start DESC
+            ORDER BY ranked.in_window DESC, ranked.hours_from_start ASC, ranked.trip_start DESC
           ) AS candidates_json
           FROM (
             SELECT
@@ -708,24 +711,27 @@ async function fetchTollChargesInRange(client, startDate, endDate) {
               t.trip_start,
               t.trip_end,
               t.workflow_stage,
+              tc.trxn_at BETWEEN t.trip_start AND t.trip_end AS in_window,
               ABS(EXTRACT(EPOCH FROM (tc.trxn_at - t.trip_start))) / 3600.0 AS hours_from_start
             FROM trips t
-            WHERE tc.matched_trip_id IS NULL
-              AND mv.turo_vehicle_id IS NOT NULL
-              AND t.turo_vehicle_id = mv.turo_vehicle_id
+            WHERE ${tripIds ? "t.id IS DISTINCT FROM tc.matched_trip_id" : "tc.matched_trip_id IS NULL"}
+              AND t.turo_vehicle_id = COALESCE(mv.turo_vehicle_id, mt.turo_vehicle_id)
+              AND t.deleted_at IS NULL
               AND COALESCE(lower(t.workflow_stage), '') <> 'canceled'
+              AND COALESCE(lower(t.status), '') NOT IN ('canceled', 'cancelled')
               AND t.trip_start IS NOT NULL
               AND t.trip_end IS NOT NULL
               AND tc.trxn_at >= (t.trip_start - INTERVAL '24 hours')
               AND tc.trxn_at <= (t.trip_end + INTERVAL '72 hours')
             ORDER BY
+              in_window DESC,
               ABS(EXTRACT(EPOCH FROM (tc.trxn_at - t.trip_start))) ASC,
               t.trip_start DESC
             LIMIT 5
           ) ranked
         ) candidates
       ) candidate ON TRUE
-      ${dateClause}
+      WHERE (${dateClause}) ${assignedClause}
       ORDER BY tc.trxn_at DESC, tc.id DESC
     `,
     params
@@ -843,7 +849,7 @@ async function fetchLatestTollBillingSnapshots(client, tripIds) {
   return rows;
 }
 
-function mapUnattributedTollCharge(row) {
+function mapTollAuditCharge(row) {
   return {
     toll_charge_id: row.id,
     trxn_at: row.trxn_at,
@@ -928,12 +934,9 @@ async function getTollMetricsDetail(rangeKey = "30d") {
   try {
     const settlementPolicy = await getTollSettlementPolicy(client);
     const trips = await fetchTripsInRange(client, startDate, endDate);
-    const tollCharges = await fetchTollChargesInRange(client, startDate, endDate);
-
-    const allMatchedTripCharges = await fetchTollChargesForTripIds(
-      client,
-      trips.map((trip) => trip.id)
-    );
+    const tripIds = new Set(trips.map((trip) => Number(trip.id)));
+    const tollCharges = await fetchTollChargesInRange(client, startDate, endDate, [...tripIds]);
+    const allMatchedTripCharges = tollCharges.filter((charge) => tripIds.has(Number(charge.matched_trip_id)));
 
     const tollInvoiceMessages = await fetchTollInvoiceMessages(
       client,
@@ -1209,10 +1212,11 @@ async function getTollMetricsDetail(rangeKey = "30d") {
             String(charge.review_status || "").trim().toLowerCase()
           )
       )
-      .map(mapUnattributedTollCharge);
+      .map(mapTollAuditCharge);
 
     return {
       range: key,
+      attributed_charges: tollCharges.filter((charge) => charge.matched_trip_id).map(mapTollAuditCharge),
       unattributed: {
         total_amount: roundMoney(
           unattributedCharges.reduce((sum, item) => sum + Number(item.amount || 0), 0)

@@ -148,7 +148,58 @@ export default function TollAuditDrawer({
     if (!onAssignTrip) return;
     const selectedValue = selectedTripByCharge[charge.toll_charge_id] || "";
     if (!selectedValue) return;
-    await onAssignTrip(charge.toll_charge_id, selectedValue);
+    const saved = await onAssignTrip(charge.toll_charge_id, selectedValue, charge.matched_trip?.trip_id);
+    if (saved) updateSelectedTrip(charge.toll_charge_id, "");
+  }
+
+  function renderAssignment(charge) {
+    const selectedTrip = selectedTripByCharge[charge.toll_charge_id] || "";
+    const busy = assigningChargeId != null;
+    return (
+      <div className="toll-audit-assign">
+        <label className="toll-audit-assign__label">
+          {charge.matched_trip ? "Move charge to" : "Likely trip"}
+          <select
+            className="toll-audit-assign__select"
+            value={selectedTrip}
+            disabled={busy}
+            onChange={(event) => updateSelectedTrip(charge.toll_charge_id, event.target.value)}
+          >
+            <option value="">Select trip</option>
+            <option value="__off_trip__">Off trip / host use</option>
+            {(charge.candidate_trips || []).map((trip) => (
+              <option key={trip.trip_id} value={trip.trip_id}>
+                {formatTripLabel(trip)} · {formatDateTime(trip.trip_start, "America/Chicago")}
+              </option>
+            ))}
+          </select>
+        </label>
+        <button
+          type="button"
+          className="toll-audit-assign__button"
+          onClick={() => handleAssignTrip(charge)}
+          disabled={busy || !selectedTrip}
+        >
+          {assigningChargeId === charge.toll_charge_id ? "Saving..." : charge.matched_trip ? "Reassign" : "Assign"}
+        </button>
+      </div>
+    );
+  }
+
+  function renderAttributedCharge(charge) {
+    const location = [charge.facility_name, charge.plaza_name].filter(Boolean).join(" · ");
+    const timing = formatTollTripTiming(charge.trxn_at, charge.matched_trip);
+    return (
+      <li key={charge.toll_charge_id}>
+        <div className="toll-audit-item__top">
+          <strong>{charge.trxn_at ? formatDateTime(charge.trxn_at, "America/Chicago") : "Occurrence time unavailable"}</strong>
+          <span>{formatCurrency(charge.amount)}</span>
+        </div>
+        {location && <div className="toll-audit-item__meta">{location}</div>}
+        {timing && <div className="toll-audit-item__meta">{timing}</div>}
+        {renderAssignment(charge)}
+      </li>
+    );
   }
 
   const unattributed = detail?.unattributed || {};
@@ -157,6 +208,15 @@ export default function TollAuditDrawer({
   const postBilling = detail?.post_billing || {};
   const arrivalTiming = detail?.arrival_timing || {};
   const discrepancyGroups = groupTripsByVehicle(discrepancies.trips || []);
+  const attributedCharges = detail?.attributed_charges || [];
+  const attributedById = new Map(attributedCharges.map((charge) => [charge.toll_charge_id, charge]));
+  const attributedByTrip = new Map();
+  for (const charge of attributedCharges) {
+    const tripId = charge.matched_trip.trip_id;
+    const charges = attributedByTrip.get(tripId) || [];
+    charges.push(charge);
+    attributedByTrip.set(tripId, charges);
+  }
 
   return (
     <>
@@ -175,10 +235,9 @@ export default function TollAuditDrawer({
         </div>
 
         <div className="app-drawer-body toll-audit-drawer-body">
+          {error && <div className="metrics-financial-empty" role="alert">{error}</div>}
           {loading ? (
             <div className="metrics-financial-empty">Loading toll detail...</div>
-          ) : error ? (
-            <div className="metrics-financial-empty">Failed to load detail: {error}</div>
           ) : !detail ? (
             <div className="metrics-financial-empty">No toll detail available.</div>
           ) : (
@@ -240,23 +299,8 @@ export default function TollAuditDrawer({
                       )}
                       {trip.post_billing_charges?.length > 0 && (
                         <ul className="toll-audit-item__charges">
-                          {trip.post_billing_charges.map((charge) => {
-                            const location = [charge.facility_name, charge.plaza_name].filter(Boolean).join(" · ");
-                            const timing = formatTollTripTiming(charge.trxn_at, trip);
-                            const occurredAt = charge.trxn_at
-                              ? formatDateTime(charge.trxn_at, "America/Chicago")
-                              : "Occurrence time unavailable";
-                            return (
-                              <li key={charge.toll_charge_id}>
-                                <div className="toll-audit-item__top">
-                                  <strong>{occurredAt}</strong>
-                                  <span>{formatCurrency(charge.amount)}</span>
-                                </div>
-                                {location && <div className="toll-audit-item__meta">{location}</div>}
-                                {timing && <div className="toll-audit-item__meta">{timing}</div>}
-                              </li>
-                            );
-                          })}
+                          {trip.post_billing_charges.map(({ toll_charge_id }) => attributedById.get(toll_charge_id))
+                            .filter(Boolean).map(renderAttributedCharge)}
                         </ul>
                       )}
                     </article>
@@ -264,6 +308,24 @@ export default function TollAuditDrawer({
                   {!postBilling.trips?.length ? (
                     <div className="metrics-financial-empty">No tolls were received or assigned after guest billing in this range.</div>
                   ) : null}
+                </div>
+              </section>
+
+              <section className="toll-audit-section">
+                <div className="toll-audit-section__header">
+                  <div className="toll-audit-section__title">Assigned Toll Charges</div>
+                  <div className="toll-audit-section__meta">{attributedCharges.length} charges</div>
+                </div>
+                <div className="toll-audit-list">
+                  {Array.from(attributedByTrip, ([tripId, charges]) => (
+                    <details key={tripId} className="toll-audit-item">
+                      <summary>
+                        {formatTripLabel(charges[0].matched_trip)} · {formatVehicleLabel(charges[0])} · {charges.length} charges
+                      </summary>
+                      <ul className="toll-audit-item__charges">{charges.map(renderAttributedCharge)}</ul>
+                    </details>
+                  ))}
+                  {!attributedCharges.length && <div className="metrics-financial-empty">No assigned toll charges in this range.</div>}
                 </div>
               </section>
 
@@ -420,6 +482,14 @@ export default function TollAuditDrawer({
                               Notice: {trip.post_billing_toll_count} toll{trip.post_billing_toll_count === 1 ? "" : "s"} totaling {formatCurrency(trip.post_billing_toll_amount)} arrived after billing.
                             </div>
                           ) : null}
+                          {attributedByTrip.has(trip.trip_id) && (
+                            <details>
+                              <summary>Review assigned charges</summary>
+                              <ul className="toll-audit-item__charges">
+                                {attributedByTrip.get(trip.trip_id).map(renderAttributedCharge)}
+                              </ul>
+                            </details>
+                          )}
                         </article>
                       ))}
                     </section>
@@ -477,40 +547,7 @@ export default function TollAuditDrawer({
                           {formatDateTime(charge.candidate_trip.trip_end)})
                         </div>
                       ) : null}
-                      <div className="toll-audit-assign">
-                        <label className="toll-audit-assign__label">
-                          Likely trip
-                          <select
-                            className="toll-audit-assign__select"
-                            value={selectedTripByCharge[charge.toll_charge_id] || ""}
-                            onChange={(event) =>
-                              updateSelectedTrip(charge.toll_charge_id, event.target.value)
-                            }
-                            disabled={assigningChargeId === charge.toll_charge_id}
-                          >
-                            <option value="">Select trip</option>
-                            <option value="__off_trip__">Off trip / host use</option>
-                            {(charge.candidate_trips || []).map((trip) => (
-                              <option key={trip.trip_id} value={trip.trip_id}>
-                                {formatTripLabel(trip)} - {formatDateTime(trip.trip_start)}
-                              </option>
-                            ))}
-                          </select>
-                        </label>
-                        <button
-                          type="button"
-                          className="toll-audit-assign__button"
-                          onClick={() => handleAssignTrip(charge)}
-                          disabled={
-                            assigningChargeId === charge.toll_charge_id ||
-                            !selectedTripByCharge[charge.toll_charge_id]
-                          }
-                        >
-                          {assigningChargeId === charge.toll_charge_id
-                            ? "Assigning..."
-                            : "Assign"}
-                        </button>
-                      </div>
+                      {renderAssignment(charge)}
                     </article>
                   ))}
                   {!unattributed.charges?.length ? (

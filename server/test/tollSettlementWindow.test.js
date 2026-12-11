@@ -79,14 +79,16 @@ test('toll drawer uses the enforced hold and quiet period instead of a separate 
       workflow_stage: 'awaiting_expenses', toll_review_status: 'pending' },
       { id: 43, trip_end: '2026-09-01T00:00:00Z', toll_charged_total: 4 },
       { id: 44, closed_out: true, toll_charged_total: 4 }],
-    fetchTollChargesInRange: async () => [{ id: 4, amount: 7 }],
-    fetchTollChargesForTripIds: async () => [{ id: 1, matched_trip_id: 42,
+    fetchTollChargesInRange: async (_client, _start, _end, tripIds) => {
+      assert.deepEqual(Array.from(tripIds), [42, 43, 44]);
+      return [{ id: 4, amount: 7 }, { id: 1, matched_trip_id: 42,
       source: 'hctra_eztag', created_at: received, amount: 20 },
       { id: 2, matched_trip_id: 43, amount: 10 },
-      { id: 3, matched_trip_id: 44, amount: 10 }],
+      { id: 3, matched_trip_id: 44, amount: 10 }];
+    },
     fetchTollInvoiceMessages: async () => [], fetchLatestTollBillingSnapshots: async () => [],
     getNormalizedTollStatus: record => record.toll_review_status,
-    mapUnattributedTollCharge: record => record,
+    mapTollAuditCharge: record => record,
     roundMoney: metrics.roundMoney,
     isTripTollRecovered: metrics.isTripTollRecovered,
     getTripTollShortfall: metrics.getTripTollShortfall,
@@ -102,4 +104,5 @@ test('toll drawer uses the enforced hold and quiet period instead of a separate 
   assert.equal(detail.discrepancies.total_loss, 6);
   assert.equal(detail.discrepancies.trips[0].trip_id, 44);
   assert.equal(detail.unattributed.total_amount, 7);
+  assert.deepEqual(Array.from(detail.attributed_charges, charge => charge.matched_trip_id), [42, 43, 44]);
 });

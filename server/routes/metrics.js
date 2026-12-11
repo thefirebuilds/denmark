@@ -88,6 +88,7 @@ router.all(['/daily-brief', '/daily-brief/context', '/daily-brief/latest'], (req
 router.put("/tolls/charges/:tollChargeId/assign-trip", async (req, res) => {
   const tollChargeId = Number(req.params.tollChargeId);
   const rawTripId = req.body?.trip_id;
+  const expectedTripId = req.body?.expected_trip_id;
   const disposition =
     typeof req.body?.disposition === "string"
       ? req.body.disposition.trim().toLowerCase()
@@ -102,6 +103,9 @@ router.put("/tolls/charges/:tollChargeId/assign-trip", async (req, res) => {
   if (!isOffTrip && (!Number.isInteger(tripId) || tripId <= 0)) {
     return res.status(400).json({ error: "trip_id is required" });
   }
+  if (expectedTripId != null && (!Number.isInteger(expectedTripId) || expectedTripId <= 0)) {
+    return res.status(400).json({ error: "Invalid current trip id" });
+  }
 
   const client = await pool.connect();
 
@@ -114,10 +118,12 @@ router.put("/tolls/charges/:tollChargeId/assign-trip", async (req, res) => {
           tc.id,
           tc.trxn_at,
           tc.matched_vehicle_id,
-          v.turo_vehicle_id AS matched_vehicle_turo_id
+          tc.matched_trip_id,
+          COALESCE(v.turo_vehicle_id, current_trip.turo_vehicle_id) AS matched_vehicle_turo_id
         FROM toll_charges tc
         LEFT JOIN vehicles v
           ON v.id = tc.matched_vehicle_id
+        LEFT JOIN trips current_trip ON current_trip.id = tc.matched_trip_id
         WHERE tc.id = $1
         FOR UPDATE OF tc
       `,
@@ -135,6 +141,9 @@ router.put("/tolls/charges/:tollChargeId/assign-trip", async (req, res) => {
             t.turo_vehicle_id
           FROM trips t
           WHERE t.id = $1
+            AND t.deleted_at IS NULL
+            AND COALESCE(lower(t.workflow_stage), '') <> 'canceled'
+            AND COALESCE(lower(t.status), '') NOT IN ('canceled', 'cancelled')
           LIMIT 1
         `,
         [tripId]
@@ -145,6 +154,11 @@ router.put("/tolls/charges/:tollChargeId/assign-trip", async (req, res) => {
     if (!tollCharge) {
       await client.query("ROLLBACK");
       return res.status(404).json({ error: "Toll charge not found" });
+    }
+    if (expectedTripId !== undefined &&
+      (tollCharge.matched_trip_id == null ? null : Number(tollCharge.matched_trip_id)) !== expectedTripId) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({ error: "This toll's assignment changed. The audit has been refreshed." });
     }
 
     if (!isOffTrip && !trip) {

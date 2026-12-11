@@ -419,23 +419,27 @@ async function refreshTripTollCaches(client) {
     `
       UPDATE trips t
       SET
-        has_tolls = false,
+        has_tolls = COALESCE(t.toll_review_status, '') = 'billed'
+          AND COALESCE(t.toll_charged_total, 0) > 0,
         toll_count = 0,
-        toll_total = 0.00,
+        toll_total = CASE WHEN COALESCE(t.toll_review_status, '') = 'billed'
+          THEN COALESCE(t.toll_charged_total, 0)
+          ELSE 0.00 END,
         updated_at = NOW()
       WHERE NOT EXISTS (
         SELECT 1
         FROM toll_charges tc
         WHERE tc.matched_trip_id = t.id
       )
-        AND NOT (
-          COALESCE(t.toll_review_status, '') = 'billed'
-          AND COALESCE(t.toll_charged_total, 0) > 0
-        )
         AND (
-          COALESCE(t.has_tolls, false) = true
+          COALESCE(t.has_tolls, false) IS DISTINCT FROM (
+            COALESCE(t.toll_review_status, '') = 'billed'
+            AND COALESCE(t.toll_charged_total, 0) > 0
+          )
           OR COALESCE(t.toll_count, 0) <> 0
-          OR COALESCE(t.toll_total, 0) <> 0
+          OR COALESCE(t.toll_total, 0) <> CASE WHEN COALESCE(t.toll_review_status, '') = 'billed'
+            THEN COALESCE(t.toll_charged_total, 0)
+            ELSE 0.00 END
         )
     `
   );
