@@ -38,7 +38,7 @@ function indexVehicles(vehicles) {
   return indexed;
 }
 
-function compareAvailability(liveVehicles, publishedVehicles) {
+function describeAvailabilityDifferences(liveVehicles, publishedVehicles) {
   const live = indexVehicles(liveVehicles);
   const published = indexVehicles(publishedVehicles);
   const mismatches = [];
@@ -47,17 +47,37 @@ function compareAvailability(liveVehicles, publishedVehicles) {
     const today = [...expected.dates.keys()].sort()[0];
     const publishedEnd = current && [...current.dates.keys()].sort().at(-1);
     const expectedVehicle = expected.vehicle;
-    if (!current || current.vehicle.status !== expectedVehicle.status ||
-      (current.vehicle.nextBookedDateTime || null) !== (expectedVehicle.nextBookedDateTime || null) ||
-      (today && !current.dates.has(today)) ||
-      [...expected.dates].some(([date, available]) => date <= publishedEnd && current.dates.get(date) !== available)) {
-      mismatches.push(expectedVehicle.nickname || expectedVehicle.displayName || id);
+    const vehicle = expectedVehicle.nickname || expectedVehicle.displayName || id;
+    if (!current) {
+      mismatches.push({ vehicle, field: 'missing_from_website' });
+      continue;
+    }
+    for (const field of ['status', 'nextBookedDateTime']) {
+      const denmark = expectedVehicle[field] || null;
+      const website = current.vehicle[field] || null;
+      if (denmark !== website) mismatches.push({ vehicle, field, denmark, website });
+    }
+    for (const date of [...expected.dates.keys()].sort()) {
+      const denmark = expected.dates.get(date);
+      const website = current.dates.get(date) ?? null;
+      if ((date <= publishedEnd || date === today) && denmark !== website) {
+        mismatches.push({ vehicle, field: 'date', date, denmark, website });
+      }
     }
   }
   for (const [id, { vehicle }] of published) {
-    if (!live.has(id)) mismatches.push(vehicle.nickname || vehicle.displayName || id);
+    if (!live.has(id)) {
+      mismatches.push({
+        vehicle: vehicle.nickname || vehicle.displayName || id,
+        field: 'only_on_website',
+      });
+    }
   }
   return mismatches;
+}
+
+function compareAvailability(liveVehicles, publishedVehicles) {
+  return [...new Set(describeAvailabilityDifferences(liveVehicles, publishedVehicles).map(({ vehicle }) => vehicle))];
 }
 
 async function readMonitorStatus(db = pool) {
@@ -83,13 +103,15 @@ async function runCheck(url) {
   let result;
   try {
     const published = await readPublishedAvailability(url);
-    const vehicles = compareAvailability(expected, published?.vehicles);
+    const differences = describeAvailabilityDifferences(expected, published?.vehicles);
+    const vehicles = [...new Set(differences.map(({ vehicle }) => vehicle))];
     const timestamp = Date.parse(published?.updatedAt);
     result = {
       status: vehicles.length ? 'out_of_sync' : 'in_sync',
       checkedAt,
       publishedAt: Number.isFinite(timestamp) ? new Date(timestamp).toISOString() : null,
       vehicles,
+      differences,
     };
   } catch {
     result = { status: 'unavailable', checkedAt, vehicles: [] };

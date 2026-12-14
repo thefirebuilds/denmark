@@ -53,7 +53,24 @@ test('records drift and clears it when the published snapshot matches after a pu
   const { checkPublicAvailability } = context.module.exports;
   assert.equal((await checkPublicAvailability()).status, 'out_of_sync');
   assert.deepEqual(writes[0].vehicles, ['Belle']);
+  assert.deepEqual(writes[0].differences, [{ vehicle: 'Belle', field: 'missing_from_website' }]);
+  published = {
+    ...published,
+    vehicles: [{
+      ...belle,
+      status: 'available_until_next_booking',
+      nextBookedDateTime: '2026-12-07T16:00:00Z',
+      availableDates: ['2026-12-06'],
+      unavailableDates: ['2026-12-07'],
+    }],
+  };
+  await checkPublicAvailability();
+  assert.deepEqual(writes[1].differences, [
+    { vehicle: 'Belle', field: 'status', denmark: 'available_now', website: 'available_until_next_booking' },
+    { vehicle: 'Belle', field: 'nextBookedDateTime', denmark: null, website: '2026-12-07T16:00:00Z' },
+    { vehicle: 'Belle', field: 'date', date: '2026-12-07', denmark: true, website: false },
+  ]);
   published = { ...published, vehicles: [belle] };
   assert.equal((await checkPublicAvailability({ afterPush: true })).status, 'in_sync');
-  assert.equal(writes[1].firstDetectedAt, undefined);
+  assert.equal(writes[2].firstDetectedAt, undefined);
 });

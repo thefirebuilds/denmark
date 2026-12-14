@@ -4705,6 +4705,9 @@ router.get("/", async (req, res) => {
       subject: websiteMonitor.status === "out_of_sync" ? "Website availability out of sync" : "Website availability could not be verified",
       timestamp: websiteMonitor.firstDetectedAt || websiteMonitor.checkedAt,
       notification_created_at: websiteMonitor.firstDetectedAt || websiteMonitor.checkedAt,
+      website_availability_differences: websiteMonitor.differences,
+      website_availability_checked_at: websiteMonitor.checkedAt,
+      website_availability_published_at: websiteMonitor.publishedAt,
       notification_body: websiteMonitor.status === "out_of_sync"
         ? `The public site differs from Denmark for ${websiteMonitor.vehicles.join(", ")}.`
         : "Denmark could not read the public availability feed.",

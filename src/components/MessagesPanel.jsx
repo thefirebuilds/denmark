@@ -371,6 +371,34 @@ function formatTripTime(value) {
   });
 }
 
+const websiteTimeFormat = new Intl.DateTimeFormat("en-US", {
+  timeZone: "America/Chicago",
+  month: "short",
+  day: "numeric",
+  hour: "numeric",
+  minute: "2-digit",
+  timeZoneName: "short",
+});
+
+function formatWebsiteTime(value) {
+  const date = new Date(value);
+  return value && Number.isFinite(date.getTime()) ? websiteTimeFormat.format(date) : "";
+}
+
+function describeWebsiteDifference({ field, date, denmark, website }) {
+  if (field === "missing_from_website") return "Missing from the public feed.";
+  if (field === "only_on_website") return "Still listed on the public feed.";
+  if (field === "date") {
+    const format = (value) => value == null ? "no entry" : value ? "available" : "unavailable";
+    return `${date} · Denmark shows ${format(denmark)}, website shows ${format(website)}.`;
+  }
+  if (field === "nextBookedDateTime") {
+    return `Next booking · Denmark shows ${formatWebsiteTime(denmark) || "none"}, website shows ${formatWebsiteTime(website) || "none"}.`;
+  }
+  const formatStatus = (value) => value?.replaceAll("_", " ") || "unknown";
+  return `Status · Denmark shows ${formatStatus(denmark)}, website shows ${formatStatus(website)}.`;
+}
+
 function formatBridgeHeartbeat(heartbeat) {
   if (!heartbeat?.received_at) return "Bridge heartbeat: none";
 
@@ -3825,7 +3853,24 @@ async function handleExportGuestInspectionSheet(message) {
                   </div>
                 )}
                 {(message.type || message.message_type) === "website_availability_attention" && (
-                  <div className="message-actions">
+                  <>
+                    {message.website_availability_differences?.length > 0 && (
+                      <details className="message-body" onClick={(event) => event.stopPropagation()}>
+                        <summary>What differs</summary>
+                        <ul>
+                          {message.website_availability_differences.map((difference) => (
+                            <li key={JSON.stringify(difference)}>
+                              <strong>{difference.vehicle}</strong> · {describeWebsiteDifference(difference)}
+                            </li>
+                          ))}
+                        </ul>
+                        <div>Checked {formatWebsiteTime(message.website_availability_checked_at)}</div>
+                        <div>
+                          Public snapshot updated {formatWebsiteTime(message.website_availability_published_at) || "at an unknown time"}
+                        </div>
+                      </details>
+                    )}
+                    <div className="message-actions">
                     <button
                       type="button"
                       className="message-action"
@@ -3838,7 +3883,8 @@ async function handleExportGuestInspectionSheet(message) {
                       {websitePush?.pending ? "Pushing and verifying…" : "Push Now"}
                     </button>
                     {!websitePush?.verified && websitePush?.text && <small role="status">{websitePush.text}</small>}
-                  </div>
+                    </div>
+                  </>
                 )}
                 {(message.type || message.message_type) === 'database_backup_ready' && <div className="message-actions">
                   <a className="message-action" href={`${API_BASE}/api/database/backup/weekly/download`} download onClick={event => event.stopPropagation()}>Download latest database backup</a>
