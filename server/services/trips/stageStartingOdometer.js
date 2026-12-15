@@ -1,3 +1,5 @@
+const { previousTripOdometerSql } = require("./odometerBookends");
+
 function toNumber(value) {
   if (value == null || value === "") return null;
   const n = Number(value);
@@ -68,10 +70,14 @@ async function stageStartingOdometerFromTelemetry(client, telemetry) {
       )
       UPDATE trips t
       SET
-        starting_odometer = $2::integer,
+        starting_odometer = GREATEST($2::integer, (
+          SELECT prior.ending_odometer FROM (
+            ${previousTripOdometerSql({ vehicle: "p.turo_vehicle_id = t.turo_vehicle_id", before: "t.trip_start", exclude: "t.id" })}
+          ) prior
+        )),
         updated_at = NOW()
       FROM eligible_trip e
-      WHERE t.id = e.id
+      WHERE t.id = e.id AND t.starting_odometer IS NULL
       RETURNING
         t.id,
         t.reservation_id,
@@ -87,7 +93,7 @@ async function stageStartingOdometerFromTelemetry(client, telemetry) {
   const trip = result.rows[0] || null;
   if (trip) {
     console.log(
-      `Staged starting odometer ${odometer} for trip ${trip.id} (${trip.guest_name || "unknown guest"} / ${
+      `Staged starting odometer ${trip.starting_odometer} for trip ${trip.id} (${trip.guest_name || "unknown guest"} / ${
         trip.vehicle_name || vehicle.nickname || vehicle.vin
       }) from ${telemetry?.serviceName || "telemetry"}`
     );

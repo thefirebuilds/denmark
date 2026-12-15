@@ -9,6 +9,8 @@ const pool = require("../../db");
 const { withTransaction } = require('../withTransaction');
 const { assertTollsSettled } = require('../tolls/settlementWindow');
 const { handleTripStageEntry } = require("./handleTripStageEntry");
+const { previousTripOdometerSql } = require("./odometerBookends");
+const { refreshTripVehicleOdometer } = require("../vehicles/odometerRollupService");
 const {
   syncTripToSelectedGoogleCalendars,
 } = require("../googleCalendar/googleTripSync");
@@ -683,10 +685,12 @@ async function transitionTripStageInTransaction(client, tripId, nextStage, optio
 
       starting_odometer = CASE
         WHEN $2 = 'canceled' THEN 0
-        ELSE COALESCE(
-          starting_odometer,
-          $3::integer
-        )
+        WHEN $3::integer IS NOT NULL THEN COALESCE(starting_odometer, GREATEST($3::integer, (
+          SELECT prior.ending_odometer FROM (
+            ${previousTripOdometerSql({ vehicle: "p.turo_vehicle_id = trips.turo_vehicle_id", before: "trips.trip_start", exclude: "trips.id" })}
+          ) prior
+        )))
+        ELSE starting_odometer
       END,
 
       ending_odometer = CASE
@@ -803,6 +807,7 @@ async function transitionTripStageInTransaction(client, tripId, nextStage, optio
 
     options.afterCommit.push(() => {
       runStageEntryAutomation(updatedTrip, currentStage);
+      if (captureStart || captureEnd) void refreshTripVehicleOdometer(pool, updatedTrip.id);
 
       void reconcileBookingAlerts(buildRuntime()).catch((err) => {
         console.warn(`[physical-alerts] Bat Signal trip check failed | error=${err.message || err}`);

@@ -7,6 +7,7 @@
 const express = require("express");
 const pool = require("../db");
 const { pushPublicAvailabilitySnapshotSafe } = require("../services/pushPublicAvailability");
+const { refreshTripVehicleOdometer } = require("../services/vehicles/odometerRollupService");
 const { evaluateCloseoutCompleteness } = require("../services/trips/closeoutState");
 const { assertTollsSettled, attachTollSettlement } = require('../services/tolls/settlementWindow');
 const { ensureTripRuntimeSchema } = require("../services/trips/tripRuntimeSchema");
@@ -1075,6 +1076,11 @@ router.patch("/:id", async (req, res) => {
       return res.status(404).json({ error: "Trip summary not found" });
     }
 
+    await client.query("COMMIT");
+    if (hasField("starting_odometer") || hasField("ending_odometer")) {
+      await refreshTripVehicleOdometer(client, tripId);
+    }
+
     const refreshed = await client.query(
       `
         ${TRIP_SUMMARY_SELECT}
@@ -1083,8 +1089,6 @@ router.patch("/:id", async (req, res) => {
       `,
       [tripId]
     );
-
-    await client.query("COMMIT");
 
     if (hasField("status")) {
       void pushPublicAvailabilitySnapshotSafe("trip status changed");

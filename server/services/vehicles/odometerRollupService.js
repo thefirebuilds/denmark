@@ -1,4 +1,10 @@
 const pool = require("../../db");
+const { previousTripOdometerSql } = require("../trips/odometerBookends");
+
+const previousTripVehicle = `
+  p.turo_vehicle_id = v.turo_vehicle_id
+  OR (p.turo_vehicle_id IS NULL AND LOWER(TRIM(p.vehicle_name)) = LOWER(TRIM(v.nickname)))
+`;
 
 async function ensureVehicleOdometerRollupTable(client = pool) {
   await client.query(`
@@ -59,6 +65,7 @@ async function ensureVehicleOdometerRollupTable(client = pool) {
 async function refreshVehicleOdometerRollups({
   client = pool,
   vehicleVin = null,
+  tripId = null,
 } = {}) {
   await ensureVehicleOdometerRollupTable(client);
 
@@ -67,6 +74,12 @@ async function refreshVehicleOdometerRollups({
   if (vehicleVin) {
     params.push(String(vehicleVin).trim().toLowerCase());
     vehicleFilter = "AND LOWER(TRIM(v.vin)) = $1";
+  }
+  if (tripId != null) {
+    params.push(tripId);
+    vehicleFilter += ` AND EXISTS (
+      SELECT 1 FROM trips p WHERE p.id = $${params.length} AND (${previousTripVehicle})
+    )`;
   }
 
   const { rows } = await client.query(
@@ -90,7 +103,7 @@ async function refreshVehicleOdometerRollups({
         ) AS metadata
       FROM vehicles v
       LEFT JOIN LATERAL (
-        SELECT me.odometer_miles
+        SELECT me.odometer_miles, me.performed_at
         FROM maintenance_events me
         WHERE me.vehicle_vin = v.vin
           AND me.odometer_miles IS NOT NULL
@@ -98,26 +111,40 @@ async function refreshVehicleOdometerRollups({
         LIMIT 1
       ) latest_maintenance ON TRUE
       LEFT JOIN LATERAL (
+        ${previousTripOdometerSql({ vehicle: previousTripVehicle, before: "NOW()" })}
+      ) last_trip ON TRUE
+      LEFT JOIN LATERAL (
         WITH active_trip AS (
           SELECT
             t.id,
             t.reservation_id,
-            t.starting_odometer,
+            GREATEST(NULLIF(t.starting_odometer, 0), prior.ending_odometer) AS starting_odometer,
             COALESCE(t.trip_start, ti.trip_start) AS trip_start
           FROM trips t
           LEFT JOIN trip_intelligence ti
             ON ti.id = t.id
-          WHERE t.starting_odometer IS NOT NULL
+          LEFT JOIN LATERAL (
+            ${previousTripOdometerSql({
+              vehicle: previousTripVehicle,
+              before: "COALESCE(t.trip_start, ti.trip_start)",
+              exclude: "t.id",
+            })}
+          ) prior ON TRUE
+          WHERE GREATEST(NULLIF(t.starting_odometer, 0), prior.ending_odometer) IS NOT NULL
             AND t.ending_odometer IS NULL
+            AND t.deleted_at IS NULL
+            AND t.canceled_at IS NULL
             AND LOWER(COALESCE(t.workflow_stage, '')) = 'in_progress'
-            AND COALESCE(t.trip_start, ti.trip_start) IS NOT NULL
+            AND COALESCE(t.trip_start, ti.trip_start) <= NOW()
+            AND (last_trip.ended_at IS NULL OR last_trip.ended_at <= COALESCE(t.trip_start, ti.trip_start))
             AND (
               (
                 v.turo_vehicle_id IS NOT NULL
                 AND t.turo_vehicle_id = v.turo_vehicle_id
               )
               OR (
-                v.nickname IS NOT NULL
+                t.turo_vehicle_id IS NULL
+                AND v.nickname IS NOT NULL
                 AND LOWER(TRIM(t.vehicle_name)) = LOWER(TRIM(v.nickname))
               )
             )
@@ -126,6 +153,7 @@ async function refreshVehicleOdometerRollups({
         ),
         points AS (
           SELECT
+            s.id,
             s.latitude::float AS lat,
             s.longitude::float AS lon,
             COALESCE(
@@ -153,8 +181,8 @@ async function refreshVehicleOdometerRollups({
                 AND s.external_vehicle_key = v.external_vehicle_key
               )
             )
-          WHERE s.latitude IS NOT NULL
-            AND s.longitude IS NOT NULL
+          WHERE s.latitude BETWEEN -90 AND 90
+            AND s.longitude BETWEEN -180 AND 180
             AND COALESCE(
               s.location_last_updated,
               s.vehicle_last_updated,
@@ -165,22 +193,22 @@ async function refreshVehicleOdometerRollups({
               s.vehicle_last_updated,
               s.captured_at
             ) <= NOW()
-          ORDER BY COALESCE(
-            s.location_last_updated,
-            s.vehicle_last_updated,
-            s.captured_at
-          ) ASC, s.id ASC
+        ),
+        unique_points AS (
+          SELECT DISTINCT ON (seen_at) lat, lon, seen_at
+          FROM points
+          ORDER BY seen_at, id DESC
         ),
         segments AS (
           SELECT
             lat,
             lon,
             LAG(lat) OVER (ORDER BY seen_at) AS prev_lat,
-            LAG(lon) OVER (ORDER BY seen_at) AS prev_lon
-          FROM points
-        ),
-        distance AS (
-          SELECT SUM(
+            LAG(lon) OVER (ORDER BY seen_at) AS prev_lon,
+            EXTRACT(EPOCH FROM (seen_at - LAG(seen_at) OVER (ORDER BY seen_at))) AS elapsed_seconds
+          FROM unique_points
+        ), segment_miles AS (
+          SELECT elapsed_seconds,
             2 * 3958.7613 * ASIN(
               SQRT(
                 LEAST(
@@ -191,11 +219,14 @@ async function refreshVehicleOdometerRollups({
                   POWER(SIN(RADIANS(lon - prev_lon) / 2), 2)
                 )
               )
-            )
-          ) AS miles
+            ) AS miles
           FROM segments
           WHERE prev_lat IS NOT NULL
             AND prev_lon IS NOT NULL
+        ), distance AS (
+          SELECT SUM(miles) AS miles
+          FROM segment_miles
+          WHERE miles <= elapsed_seconds * (120.0 / 3600)
         )
         SELECT
           at.id AS source_trip_id,
@@ -217,7 +248,8 @@ async function refreshVehicleOdometerRollups({
               NULL::bigint,
               NULL::timestamptz,
               NULL::numeric,
-              'source_of_truth'
+              'source_of_truth',
+              CASE WHEN last_trip.id IS NULL AND active_trip_odo.source_trip_id IS NULL THEN 1 ELSE 0 END
             ),
             (
               latest_maintenance.odometer_miles::integer,
@@ -226,7 +258,20 @@ async function refreshVehicleOdometerRollups({
               NULL::bigint,
               NULL::timestamptz,
               NULL::numeric,
-              'manual'
+              'manual',
+              CASE WHEN active_trip_odo.source_trip_id IS NULL AND latest_maintenance.performed_at >= last_trip.ended_at
+                AND latest_maintenance.odometer_miles >= last_trip.ending_odometer
+                THEN 3 WHEN last_trip.id IS NULL AND active_trip_odo.source_trip_id IS NULL THEN 1 ELSE 0 END
+            ),
+            (
+              last_trip.ending_odometer::integer,
+              'trip_end',
+              last_trip.id,
+              last_trip.reservation_id,
+              last_trip.trip_start,
+              NULL::numeric,
+              'recorded',
+              2
             ),
             (
               active_trip_odo.estimated_current_odometer::integer,
@@ -235,7 +280,8 @@ async function refreshVehicleOdometerRollups({
               active_trip_odo.source_reservation_id,
               active_trip_odo.source_trip_start,
               active_trip_odo.estimated_trip_miles,
-              'derived'
+              'derived',
+              4
             )
         ) AS candidates(
           odometer_miles,
@@ -244,10 +290,11 @@ async function refreshVehicleOdometerRollups({
           source_reservation_id,
           source_trip_start,
           estimated_trip_miles,
-          confidence
+          confidence,
+          priority
         )
         WHERE odometer_miles IS NOT NULL
-        ORDER BY odometer_miles DESC
+        ORDER BY priority DESC, odometer_miles DESC
         LIMIT 1
       ) selected ON TRUE
       WHERE v.vin IS NOT NULL
@@ -295,6 +342,7 @@ async function refreshVehicleOdometerRollups({
       metadata = EXCLUDED.metadata,
       calculated_at = EXCLUDED.calculated_at,
       updated_at = NOW()
+    WHERE vehicle_odometer_rollups.calculated_at <= EXCLUDED.calculated_at
     RETURNING vehicle_vin, odometer_miles, source, source_trip_id
     `,
     params
@@ -306,7 +354,16 @@ async function refreshVehicleOdometerRollups({
   };
 }
 
+async function refreshTripVehicleOdometer(client, tripId) {
+  try {
+    await refreshVehicleOdometerRollups({ client, tripId });
+  } catch (error) {
+    console.warn(`[odometer] refresh failed for trip ${tripId}: ${error.message || error}`);
+  }
+}
+
 module.exports = {
   ensureVehicleOdometerRollupTable,
   refreshVehicleOdometerRollups,
+  refreshTripVehicleOdometer,
 };

@@ -878,10 +878,11 @@ async function getVehicleMaintenanceSummary(
   const odometerCandidates = [
     { miles: vehicleOdometerMiles, source: "vehicle" },
     { miles: maintenanceOdometerMiles, source: "maintenance" },
-    { miles: rollupOdometerMiles, source: vehicle.rollup_odometer_source || "rollup" },
   ].filter((candidate) => candidate.miles != null);
   const currentOdometerCandidate =
-    odometerCandidates.length > 0
+    rollupOdometerMiles != null
+      ? { miles: rollupOdometerMiles, source: vehicle.rollup_odometer_source || "rollup" }
+      : odometerCandidates.length > 0
       ? odometerCandidates.reduce((best, candidate) =>
           candidate.miles > best.miles ? candidate : best
         )

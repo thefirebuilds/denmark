@@ -50,3 +50,39 @@ test('DIMO history insertion rejects readings below the recorded mileage floor',
   } });
   assert.match(query, /\$2 >= COALESCE\(v.current_odometer_miles, 0\)/);
 });
+
+test('trip-anchored fleet mileage takes precedence over accumulated tracker drift', () => {
+  const { mergeVehicleTelemetry } = load('../services/vehicles/statusFeed.js');
+  const vehicle = { id: 1, vin: 'VIN', current_odometer_miles: 104200, trip_anchored_odometer: 99000 };
+  const dimo = { vin: 'VIN', dimo_token_id: 7, telemetry: { odometer: 104500 } };
+  const result = mergeVehicleTelemetry(vehicle, null, dimo);
+  assert.equal(result.current_odometer_miles, 99000);
+  assert.equal(result.telemetry.odometer, 99000);
+  assert.equal(result.telemetry.reported_odometer, 104500);
+});
+
+test('previous return selects the latest eligible bookend for that vehicle, even after a downward correction', () => {
+  const { DatabaseSync } = require('node:sqlite');
+  const { previousTripOdometerSql } = require('../services/trips/odometerBookends');
+  const db = new DatabaseSync(':memory:');
+  try {
+    db.function('least', (a, b) => a == null ? b : b == null ? a : Math.min(a, b));
+    db.exec(`
+      CREATE TABLE trips(id, reservation_id, trip_start, trip_end, returned_at, completed_at,
+        ending_odometer, deleted_at, canceled_at, status, workflow_stage, turo_vehicle_id);
+      INSERT INTO trips VALUES
+        (1, 1, 1, 2, NULL, NULL, 104000, NULL, NULL, 'complete', 'complete', 'car'),
+        (2, 2, 3, 8, 4, NULL, 99000, NULL, NULL, 'complete', 'complete', 'car'),
+        (3, 3, 4, 5, NULL, NULL, 110000, NULL, NULL, 'canceled', 'canceled', 'car'),
+        (4, 4, 4, 5, NULL, NULL, 120000, NULL, NULL, 'complete', 'complete', 'other'),
+        (5, 5, 6, 7, NULL, NULL, 130000, NULL, NULL, 'complete', 'complete', 'car');
+    `);
+    const prior = db.prepare(previousTripOdometerSql({
+      vehicle: "p.turo_vehicle_id = ?", before: "?", exclude: "5",
+    })).get('car', 6);
+    assert.equal(prior.id, 2);
+    assert.equal(prior.ending_odometer, 99000);
+  } finally {
+    db.close();
+  }
+});

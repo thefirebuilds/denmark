@@ -210,8 +210,9 @@ function mergeVehicleTelemetry(baseVehicle, bouncieVehicle, dimoVehicle) {
     activeTelemetrySource !== "dimo" && dimoVehicle ? "dimo" : null,
   ].filter(Boolean);
   const telemetry = mergeTelemetry(primary?.telemetry, fallback?.telemetry);
+  const anchoredOdometer = normalizeOdometer(baseVehicle?.trip_anchored_odometer);
   const currentOdometerMiles = normalizeOdometer(
-    baseVehicle?.current_odometer_miles ??
+    anchoredOdometer ?? baseVehicle?.current_odometer_miles ??
       primary?.current_odometer_miles ??
       fallback?.current_odometer_miles
   );
@@ -254,7 +255,7 @@ function mergeVehicleTelemetry(baseVehicle, bouncieVehicle, dimoVehicle) {
       ? {
           ...telemetry,
           reported_odometer: normalizeOdometer(telemetry.odometer),
-          odometer: getDisplayOdometer(currentOdometerMiles, telemetry.odometer),
+          odometer: anchoredOdometer ?? getDisplayOdometer(currentOdometerMiles, telemetry.odometer),
           source: activeTelemetrySource,
           fallback_sources: telemetrySource.filter(
             (source) => source !== activeTelemetrySource
@@ -399,10 +400,12 @@ registration: {
 
 async function loadCombinedVehicleStatusFeed() {
   const dbVehiclesResult = await pool.query(`
-      SELECT *
-      FROM vehicles
-      WHERE is_active = true
-      ORDER BY nickname NULLS LAST, make, model
+      SELECT v.*, rollup.odometer_miles AS trip_anchored_odometer
+      FROM vehicles v
+      LEFT JOIN vehicle_odometer_rollups rollup ON rollup.vehicle_id = v.id
+        AND rollup.source IN ('active_trip_estimate', 'trip_end')
+      WHERE v.is_active = true
+      ORDER BY v.nickname NULLS LAST, v.make, v.model
     `);
   const bouncieVehicles = await getBouncieStatusFeed().catch((err) => {
     console.warn("Combined status: Bouncie feed unavailable:", err.message || err);
@@ -458,6 +461,7 @@ async function loadCachedVehicleStatusFeed() {
   const { rows } = await pool.query(`
     SELECT
       v.*,
+      rollup.odometer_miles AS trip_anchored_odometer,
       latest.service_name AS telemetry_service_name,
       latest.odometer AS telemetry_odometer,
       latest.fuel_level,
@@ -485,6 +489,8 @@ async function loadCachedVehicleStatusFeed() {
       NULL::jsonb AS engine_temp_range,
       NULL::jsonb AS engine_rpm_range
     FROM vehicles v
+    LEFT JOIN vehicle_odometer_rollups rollup ON rollup.vehicle_id = v.id
+      AND rollup.source IN ('active_trip_estimate', 'trip_end')
     LEFT JOIN LATERAL (
       SELECT va.alias
       FROM vehicle_aliases va
@@ -551,11 +557,12 @@ async function loadCachedVehicleStatusFeed() {
   `);
 
   return rows.map((vehicle) => {
+    const anchoredOdometer = normalizeOdometer(vehicle.trip_anchored_odometer);
     const telemetry = {
       local_time_zone: vehicle.local_time_zone || null,
       last_comm: vehicle.vehicle_last_updated || vehicle.telemetry_captured_at || null,
       reported_odometer: normalizeOdometer(vehicle.telemetry_odometer),
-      odometer: getDisplayOdometer(vehicle.current_odometer_miles, vehicle.telemetry_odometer),
+      odometer: anchoredOdometer ?? getDisplayOdometer(vehicle.current_odometer_miles, vehicle.telemetry_odometer),
       fuel_level: normalizeFuel(vehicle.fuel_level),
       engine_running:
         typeof vehicle.is_running === "boolean" ? vehicle.is_running : null,
@@ -613,7 +620,7 @@ async function loadCachedVehicleStatusFeed() {
       make: toTitleCase(vehicle.make || null),
       model: toTitleCase(vehicle.model || null),
       current_odometer_miles: normalizeOdometer(
-        vehicle.current_odometer_miles ?? telemetry.odometer
+        anchoredOdometer ?? vehicle.current_odometer_miles ?? telemetry.odometer
       ),
       telemetry_source: vehicle.telemetry_service_name
         ? [vehicle.telemetry_service_name]

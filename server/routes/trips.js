@@ -10,6 +10,7 @@
 const express = require("express");
 const pool = require("../db");
 const { pushPublicAvailabilitySnapshotSafe } = require("../services/pushPublicAvailability");
+const { refreshTripVehicleOdometer } = require("../services/vehicles/odometerRollupService");
 const { evaluateCloseoutCompleteness } = require("../services/trips/closeoutState");
 const { attachTollSettlement, assertTollsSettled } = require('../services/tolls/settlementWindow');
 const {
@@ -1355,6 +1356,11 @@ router.patch("/:id", async (req, res) => {
       });
     }
 
+    await client.query("COMMIT");
+    if (starting_odometer != null || ending_odometer != null) {
+      await refreshTripVehicleOdometer(client, tripId);
+    }
+
     const refreshed = await client.query(
       `
         ${TRIP_SELECT}
@@ -1363,8 +1369,6 @@ router.patch("/:id", async (req, res) => {
       `,
       [tripId]
     );
-
-    await client.query("COMMIT");
 
     if (status != null) {
       void pushPublicAvailabilitySnapshotSafe("trip status changed");
