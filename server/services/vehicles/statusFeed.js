@@ -403,7 +403,7 @@ async function loadCombinedVehicleStatusFeed() {
       SELECT v.*, rollup.odometer_miles AS trip_anchored_odometer
       FROM vehicles v
       LEFT JOIN vehicle_odometer_rollups rollup ON rollup.vehicle_id = v.id
-        AND rollup.source IN ('active_trip_estimate', 'trip_end')
+        AND rollup.source IN ('active_trip_estimate', 'trip_end', 'manual')
       WHERE v.is_active = true
       ORDER BY v.nickname NULLS LAST, v.make, v.model
     `);
@@ -490,7 +490,7 @@ async function loadCachedVehicleStatusFeed() {
       NULL::jsonb AS engine_rpm_range
     FROM vehicles v
     LEFT JOIN vehicle_odometer_rollups rollup ON rollup.vehicle_id = v.id
-      AND rollup.source IN ('active_trip_estimate', 'trip_end')
+      AND rollup.source IN ('active_trip_estimate', 'trip_end', 'manual')
     LEFT JOIN LATERAL (
       SELECT va.alias
       FROM vehicle_aliases va

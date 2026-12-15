@@ -99,7 +99,8 @@ async function refreshVehicleOdometerRollups({
           'vehicle_current_odometer_miles', v.current_odometer_miles,
           'latest_maintenance_odometer_miles', latest_maintenance.odometer_miles,
           'active_trip_estimated_odometer_miles', active_trip_odo.estimated_current_odometer,
-          'active_trip_estimated_trip_miles', active_trip_odo.estimated_trip_miles
+          'active_trip_estimated_trip_miles', active_trip_odo.estimated_trip_miles,
+          'gps_intervals', active_trip_odo.gps_intervals
         ) AS metadata
       FROM vehicles v
       LEFT JOIN LATERAL (
@@ -119,14 +120,6 @@ async function refreshVehicleOdometerRollups({
         LIMIT 1
       ) manual_reading ON TRUE
       LEFT JOIN LATERAL (
-        SELECT h.odometer_miles, h.source
-        FROM vehicle_odometer_history h
-        WHERE h.vehicle_id = v.id AND h.recorded_at > manual_reading.recorded_at
-          AND h.recorded_at <= NOW() AND h.odometer_miles > manual_reading.odometer_miles
-        ORDER BY h.recorded_at DESC, h.id DESC
-        LIMIT 1
-      ) subsequent_reading ON TRUE
-      LEFT JOIN LATERAL (
         ${previousTripOdometerSql({ vehicle: previousTripVehicle, before: "NOW()" })}
       ) last_trip ON TRUE
       LEFT JOIN LATERAL (
@@ -134,7 +127,10 @@ async function refreshVehicleOdometerRollups({
           SELECT
             t.id,
             t.reservation_id,
-            GREATEST(NULLIF(t.starting_odometer, 0), prior.ending_odometer) AS starting_odometer,
+            COALESCE(NULLIF(t.starting_odometer, 0),
+              CASE WHEN manual_reading.recorded_at <= COALESCE(t.trip_start, ti.trip_start)
+                AND (prior.ended_at IS NULL OR manual_reading.recorded_at >= prior.ended_at)
+                THEN manual_reading.odometer_miles END, prior.ending_odometer) AS starting_odometer,
             COALESCE(t.trip_start, ti.trip_start) AS trip_start
           FROM trips t
           LEFT JOIN trip_intelligence ti
@@ -146,8 +142,7 @@ async function refreshVehicleOdometerRollups({
               exclude: "t.id",
             })}
           ) prior ON TRUE
-          WHERE GREATEST(NULLIF(t.starting_odometer, 0), prior.ending_odometer) IS NOT NULL
-            AND t.ending_odometer IS NULL
+          WHERE t.ending_odometer IS NULL
             AND t.deleted_at IS NULL
             AND t.canceled_at IS NULL
             AND LOWER(COALESCE(t.workflow_stage, '')) = 'in_progress'
@@ -167,6 +162,38 @@ async function refreshVehicleOdometerRollups({
           ORDER BY COALESCE(t.trip_start, ti.trip_start) DESC NULLS LAST, t.id DESC
           LIMIT 1
         ),
+        tracked_trip AS (
+          SELECT a.*, NULL::integer AS ending_odometer, NOW() AS until_at
+          FROM active_trip a
+          UNION ALL
+          SELECT t.id, t.reservation_id, NULLIF(t.starting_odometer, 0), t.trip_start,
+                 t.ending_odometer, last_trip.ended_at
+          FROM trips t
+          WHERE t.id = last_trip.id AND NOT EXISTS (SELECT FROM active_trip)
+        ),
+        -- Split the GPS trace at every verified reading. Only the open interval
+        -- accrues estimated miles. Closed intervals use the actual odometer delta.
+        anchors AS (
+          SELECT DISTINCT ON (at_time) at_time, reading
+          FROM (
+            SELECT trip_start AS at_time, starting_odometer AS reading, 0 AS precedence, 0 AS id
+            FROM tracked_trip
+            UNION ALL
+            SELECT h.recorded_at AT TIME ZONE 'UTC', h.odometer_miles, 1, h.id
+            FROM tracked_trip t JOIN vehicle_odometer_history h ON h.vehicle_id = v.id
+            WHERE h.source = 'manual'
+              AND h.recorded_at >= (t.trip_start AT TIME ZONE 'UTC')
+              AND h.recorded_at <= (t.until_at AT TIME ZONE 'UTC')
+            UNION ALL
+            SELECT until_at, ending_odometer, 2, 0 FROM tracked_trip WHERE ending_odometer IS NOT NULL
+          ) readings
+          WHERE reading IS NOT NULL
+          ORDER BY at_time, precedence DESC, id DESC
+        ),
+        spans AS (
+          SELECT at_time, reading, LEAD(at_time) OVER w AS next_at, LEAD(reading) OVER w AS next_reading
+          FROM anchors WINDOW w AS (ORDER BY at_time)
+        ),
         points AS (
           SELECT
             s.id,
@@ -177,7 +204,7 @@ async function refreshVehicleOdometerRollups({
               s.vehicle_last_updated,
               s.captured_at
             ) AS seen_at
-          FROM active_trip at
+          FROM tracked_trip at
           JOIN vehicle_telemetry_snapshots s
             ON (
               (
@@ -208,7 +235,7 @@ async function refreshVehicleOdometerRollups({
               s.location_last_updated,
               s.vehicle_last_updated,
               s.captured_at
-            ) <= NOW()
+            ) <= at.until_at
         ),
         unique_points AS (
           SELECT DISTINCT ON (seen_at) lat, lon, seen_at
@@ -219,12 +246,13 @@ async function refreshVehicleOdometerRollups({
           SELECT
             lat,
             lon,
+            seen_at, LAG(seen_at) OVER (ORDER BY seen_at) AS prev_at,
             LAG(lat) OVER (ORDER BY seen_at) AS prev_lat,
             LAG(lon) OVER (ORDER BY seen_at) AS prev_lon,
             EXTRACT(EPOCH FROM (seen_at - LAG(seen_at) OVER (ORDER BY seen_at))) AS elapsed_seconds
           FROM unique_points
         ), segment_miles AS (
-          SELECT elapsed_seconds,
+          SELECT seen_at, prev_at, elapsed_seconds,
             2 * 3958.7613 * ASIN(
               SQRT(
                 LEAST(
@@ -239,19 +267,32 @@ async function refreshVehicleOdometerRollups({
           FROM segments
           WHERE prev_lat IS NOT NULL
             AND prev_lon IS NOT NULL
-        ), distance AS (
-          SELECT SUM(miles) AS miles
-          FROM segment_miles
-          WHERE miles <= elapsed_seconds * (120.0 / 3600)
+        ), measured AS (
+          SELECT a.*,
+            -- Prorate a segment that straddles a manual reading.
+            COALESCE(SUM(g.miles * EXTRACT(EPOCH FROM (
+              LEAST(g.seen_at, a.next_at) - GREATEST(g.prev_at, a.at_time)
+            )) / NULLIF(g.elapsed_seconds, 0)), 0) AS gps_miles
+          FROM spans a
+          LEFT JOIN segment_miles g ON g.seen_at > a.at_time
+            AND (a.next_at IS NULL OR g.prev_at < a.next_at)
+            AND g.miles <= g.elapsed_seconds * (120.0 / 3600)
+          GROUP BY a.at_time, a.reading, a.next_at, a.next_reading
         )
         SELECT
-          at.id AS source_trip_id,
-          at.reservation_id AS source_reservation_id,
-          at.trip_start AS source_trip_start,
-          ROUND(at.starting_odometer + COALESCE(distance.miles, 0))::integer AS estimated_current_odometer,
-          ROUND(COALESCE(distance.miles, 0)::numeric, 1) AS estimated_trip_miles
-        FROM active_trip at
-        CROSS JOIN distance
+          CASE WHEN t.ending_odometer IS NULL THEN t.id END AS source_trip_id,
+          t.reservation_id AS source_reservation_id,
+          CASE WHEN t.ending_odometer IS NULL THEN t.trip_start END AS source_trip_start,
+          CASE WHEN t.ending_odometer IS NULL THEN ROUND(m.reading + m.gps_miles)::integer END AS estimated_current_odometer,
+          CASE WHEN t.ending_odometer IS NULL AND t.starting_odometer IS NOT NULL
+            THEN ROUND(GREATEST(0, m.reading + m.gps_miles - t.starting_odometer)::numeric, 1)
+          END AS estimated_trip_miles,
+          (SELECT jsonb_agg(jsonb_build_object(
+            'from', at_time, 'to', next_at, 'start', reading, 'end', next_reading,
+            'gpsMiles', ROUND(gps_miles::numeric, 2),
+            'adjustmentMiles', ROUND((next_reading - reading - gps_miles)::numeric, 2)
+          ) ORDER BY at_time) FROM measured WHERE next_at IS NOT NULL OR t.ending_odometer IS NULL) AS gps_intervals
+        FROM tracked_trip t JOIN measured m ON m.next_at IS NULL
       ) active_trip_odo ON TRUE
       LEFT JOIN LATERAL (
         SELECT *
@@ -261,15 +302,14 @@ async function refreshVehicleOdometerRollups({
               -- An explicit reading supersedes older bookends, even for a downward correction.
               CASE WHEN (last_trip.ended_at IS NULL OR manual_reading.recorded_at >= last_trip.ended_at)
                 AND (latest_maintenance.performed_at IS NULL OR manual_reading.recorded_at >= latest_maintenance.performed_at)
-                AND (active_trip_odo.source_trip_start IS NULL OR manual_reading.recorded_at >= active_trip_odo.source_trip_start)
-                THEN COALESCE(subsequent_reading.odometer_miles, manual_reading.odometer_miles)::integer END,
-              COALESCE(subsequent_reading.source, 'manual'),
+                AND active_trip_odo.source_trip_start IS NULL
+                THEN manual_reading.odometer_miles::integer END,
+              'manual',
               NULL::bigint,
               NULL::bigint,
               NULL::timestamptz,
               NULL::numeric,
-              CASE WHEN subsequent_reading.odometer_miles IS NOT NULL THEN 'recorded'
-                WHEN manual_reading.is_correction THEN 'correction' ELSE 'manual' END,
+              CASE WHEN manual_reading.is_correction THEN 'correction' ELSE 'manual' END,
               5
             ),
             (

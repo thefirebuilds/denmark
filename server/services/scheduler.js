@@ -996,7 +996,7 @@ function startScheduler() {
 
   odometerRollupIntervalHandle = scheduleIntervalTask(
     "odometerRollups",
-    everyHourMs,
+    everyFifteenMinutesMs,
     SCHEDULER_INTERVAL_OFFSET_STEP_MS * 6,
     () => runVehicleOdometerRollups("interval")
   );

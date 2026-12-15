@@ -3237,7 +3237,7 @@ export default function FleetMaintenancePanel({
                   <div className="fleet-maintenance-registration-editor">
                     <div className="fleet-maintenance-registration-grid">
                       <label>
-                        <span>Current odometer</span>
+                        <span>Current odometer{maintenanceSummary?.currentOdometerSource === "active_trip_estimate" ? " (GPS estimate)" : ""}</span>
                         <input
                           type="number"
                           min="0"
