@@ -2483,7 +2483,11 @@ export default function FleetMaintenancePanel({
         throw new Error(body?.error || `HTTP ${res.status}`);
       }
 
-      await loadSelectedVehicleMaintenance();
+      if (body?.summary) setMaintenanceSummary(body.summary);
+      notifyMaintenanceTasksUpdated({
+        vehicleVin: selectedFleetVehicle.vin,
+        source: "odometer_reading",
+      });
     } catch (err) {
       console.error("Failed to save odometer reading:", err);
       setOdometerError(err.message || "Could not save odometer reading.");

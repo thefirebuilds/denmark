@@ -922,8 +922,16 @@ router.post("/admin/vehicles/:vehicleId/odometer", async (req, res) => {
     await client.query("BEGIN");
     const vehicle = await resolveVehicleSelector(client, req.params.vehicleId);
     const reading = await createVehicleOdometerReading(client, vehicle, req.body || {});
+    const summary = await getVehicleMaintenanceSummary(client, vehicle.vin, {
+      refreshOdometerRollup: true,
+    });
     await client.query("COMMIT");
-    res.json({ ok: true, vehicle, reading });
+    res.json({
+      ok: true,
+      vehicle: { ...vehicle, current_odometer_miles: summary.currentOdometerMiles },
+      reading,
+      summary,
+    });
   } catch (err) {
     await client.query("ROLLBACK").catch(() => null);
     console.error(`POST /admin/vehicles/${req.params.vehicleId}/odometer failed:`, err);

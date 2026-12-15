@@ -4814,6 +4814,7 @@ router.get("/", async (req, res) => {
     const checkInResult = await db.query(`
       SELECT t.id, t.reservation_id, t.guest_name, t.vehicle_name, t.trip_end, t.workflow_stage,
              t.stage_updated_at, t.status, t.closed_out, v.nickname AS vehicle_nickname,
+             t.starting_odometer, t.ending_odometer,
              t.pickup_location, t.return_location, t.return_detected_location, t.returned_at,
              gps.address AS last_location_address, gps.seen_at AS last_location_at, gps.latitude, gps.longitude
       FROM trips t

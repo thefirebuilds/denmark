@@ -1949,6 +1949,52 @@ function buildBookingComparisonRows(message) {
   ];
 }
 
+function QuickCheckIn({ message, onSaved }) {
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+
+  async function submit(event) {
+    event.preventDefault();
+    if (saving) return;
+    const miles = event.currentTarget.elements.miles.valueAsNumber;
+    setSaving(true);
+    setError("");
+    try {
+      const response = await fetch(`${API_BASE}/api/trips/${message.trip_id}/stage`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ workflow_stage: "awaiting_expenses", ending_odometer: miles }),
+      });
+      const trip = await response.json();
+      if (!response.ok) throw new Error(trip.error || "Unable to save check-in.");
+      onSaved(trip);
+    } catch (err) {
+      setError(err.message || "Unable to save check-in.");
+      setSaving(false);
+    }
+  }
+
+  return (
+    <form className="message-actions" style={{ flexWrap: "wrap", alignItems: "end" }}
+      onClick={(event) => event.stopPropagation()} onSubmit={submit}>
+      <label style={{ display: "grid", gap: 4 }}>
+        Final odometer (mi)
+        <input name="miles" type="number" inputMode="numeric" required step="1"
+          min={Math.max(1, Number(message.starting_odometer) || 1)} max="2147483647"
+          defaultValue={message.ending_odometer ?? ""} disabled={saving}
+          style={{ width: "10em", padding: "6px 8px", borderRadius: 6 }} />
+        {message.starting_odometer != null && (
+          <small>Start: {Number(message.starting_odometer).toLocaleString("en-US")} mi</small>
+        )}
+      </label>
+      <button type="submit" className="message-action" disabled={saving}>
+        {saving ? "Saving?" : "Move to Awaiting Expenses"}
+      </button>
+      {error && <small role="alert">{error}</small>}
+    </form>
+  );
+}
+
 export default function MessagesPanel({
   selectedTrip,
   messageMode = "live",
@@ -3851,6 +3897,19 @@ async function handleExportGuestInspectionSheet(message) {
                         : buildMessageBody(message)} />
                       : buildMessageBody(message)}
                   </div>
+                )}
+                {message.type === "check_in_required" && message.trip_id && (
+                  <QuickCheckIn key={message.trip_id} message={message} onSaved={(trip) => {
+                    rememberResolvedMessages([message.id]);
+                    const keep = (item) => item.id !== message.id;
+                    messagesRef.current = messagesRef.current.filter(keep);
+                    setMessages((current) => current.filter(keep));
+                    setNewMessageIds((ids) => ids.filter((id) => id !== message.id));
+                    invalidateLiveQueueCache();
+                    window.dispatchEvent(new CustomEvent("denmark:trip-updated", { detail: trip }));
+                    notifyMessageStatsUpdated();
+                    void loadMessages(false, { forceFull: true });
+                  }} />
                 )}
                 {(message.type || message.message_type) === "website_availability_attention" && (
                   <>

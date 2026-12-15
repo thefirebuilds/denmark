@@ -518,6 +518,7 @@ async function transitionTripStageInTransaction(client, tripId, nextStage, optio
           canceled_at,
           starting_odometer,
           ending_odometer,
+          closed_out, deleted_at,
           max_speed_mph,
           speed_over_80_count
         FROM trips
@@ -536,6 +537,17 @@ async function transitionTripStageInTransaction(client, tripId, nextStage, optio
     }
 
     const currentStage = trip.workflow_stage;
+    const { finalOdometer } = options;
+    if (finalOdometer !== undefined) {
+      if (currentStage !== "check_in" || normalizedNextStage !== "awaiting_expenses" ||
+          trip.closed_out || trip.deleted_at || trip.status === "canceled") {
+        throw Object.assign(new Error("This trip is no longer eligible for check-in. Refresh the queue."), { statusCode: 409 });
+      }
+      if (!Number.isInteger(finalOdometer) || finalOdometer < 1 || finalOdometer > 2147483647 ||
+          finalOdometer < Number(trip.starting_odometer)) {
+        throw Object.assign(new Error("Enter a positive whole-mile reading at least as high as the starting odometer."), { statusCode: 400 });
+      }
+    }
 
     if (currentStage === normalizedNextStage) {
       if (normalizedNextStage === "canceled") {
@@ -629,7 +641,7 @@ async function transitionTripStageInTransaction(client, tripId, nextStage, optio
       captureStart && trip.starting_odometer == null ? capturedOdometer : null;
 
     const endingOdometerToSet =
-      captureEnd && trip.ending_odometer == null ? capturedOdometer : null;
+      finalOdometer ?? (captureEnd && trip.ending_odometer == null ? capturedOdometer : null);
 
     const updateResult = await client.query(
   `
@@ -695,10 +707,7 @@ async function transitionTripStageInTransaction(client, tripId, nextStage, optio
 
       ending_odometer = CASE
         WHEN $2 = 'canceled' THEN 0
-        ELSE COALESCE(
-          ending_odometer,
-          $4::integer
-        )
+        ELSE COALESCE($4::integer, ending_odometer)
       END,
 
       completed_at = CASE
@@ -807,7 +816,7 @@ async function transitionTripStageInTransaction(client, tripId, nextStage, optio
 
     options.afterCommit.push(() => {
       runStageEntryAutomation(updatedTrip, currentStage);
-      if (captureStart || captureEnd) void refreshTripVehicleOdometer(pool, updatedTrip.id);
+      if (captureStart || captureEnd || finalOdometer !== undefined) void refreshTripVehicleOdometer(pool, updatedTrip.id);
 
       void reconcileBookingAlerts(buildRuntime()).catch((err) => {
         console.warn(`[physical-alerts] Bat Signal trip check failed | error=${err.message || err}`);

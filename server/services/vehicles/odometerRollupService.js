@@ -111,6 +111,22 @@ async function refreshVehicleOdometerRollups({
         LIMIT 1
       ) latest_maintenance ON TRUE
       LEFT JOIN LATERAL (
+        SELECT h.odometer_miles, h.recorded_at, h.is_correction
+        FROM vehicle_odometer_history h
+        WHERE h.vehicle_id = v.id AND h.source = 'manual'
+          AND h.odometer_miles IS NOT NULL AND h.recorded_at <= NOW()
+        ORDER BY h.recorded_at DESC, h.id DESC
+        LIMIT 1
+      ) manual_reading ON TRUE
+      LEFT JOIN LATERAL (
+        SELECT h.odometer_miles, h.source
+        FROM vehicle_odometer_history h
+        WHERE h.vehicle_id = v.id AND h.recorded_at > manual_reading.recorded_at
+          AND h.recorded_at <= NOW() AND h.odometer_miles > manual_reading.odometer_miles
+        ORDER BY h.recorded_at DESC, h.id DESC
+        LIMIT 1
+      ) subsequent_reading ON TRUE
+      LEFT JOIN LATERAL (
         ${previousTripOdometerSql({ vehicle: previousTripVehicle, before: "NOW()" })}
       ) last_trip ON TRUE
       LEFT JOIN LATERAL (
@@ -241,6 +257,21 @@ async function refreshVehicleOdometerRollups({
         SELECT *
         FROM (
           VALUES
+            (
+              -- An explicit reading supersedes older bookends, even for a downward correction.
+              CASE WHEN (last_trip.ended_at IS NULL OR manual_reading.recorded_at >= last_trip.ended_at)
+                AND (latest_maintenance.performed_at IS NULL OR manual_reading.recorded_at >= latest_maintenance.performed_at)
+                AND (active_trip_odo.source_trip_start IS NULL OR manual_reading.recorded_at >= active_trip_odo.source_trip_start)
+                THEN COALESCE(subsequent_reading.odometer_miles, manual_reading.odometer_miles)::integer END,
+              COALESCE(subsequent_reading.source, 'manual'),
+              NULL::bigint,
+              NULL::bigint,
+              NULL::timestamptz,
+              NULL::numeric,
+              CASE WHEN subsequent_reading.odometer_miles IS NOT NULL THEN 'recorded'
+                WHEN manual_reading.is_correction THEN 'correction' ELSE 'manual' END,
+              5
+            ),
             (
               v.current_odometer_miles::integer,
               'vehicle',

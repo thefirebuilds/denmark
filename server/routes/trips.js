@@ -1432,6 +1432,7 @@ router.patch("/:id/stage", async (req, res) => {
     }
 
     const updatedTrip = await transitionTripStage(tripId, nextStage, {
+      finalOdometer: req.body?.ending_odometer,
       changedBy: force ? "manual_override" : "manual",
       force,
     });

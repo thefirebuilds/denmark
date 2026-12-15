@@ -32,6 +32,7 @@ function mapCheckInNotice(trip, now = new Date(), locations = []) {
     trip_id: trip.id, reservation_id: trip.reservation_id,
     guest_name: trip.guest_name, vehicle_name: trip.vehicle_name,
     vehicle_nickname: trip.vehicle_nickname || null,
+    starting_odometer: trip.starting_odometer, ending_odometer: trip.ending_odometer,
     check_in_geofence: resolveCheckInGeofence(trip, locations),
     check_in_location: trip.last_location_address || trip.return_detected_location || trip.return_location || trip.pickup_location || null,
     check_in_location_label: trip.last_location_address ? 'Last reported location'

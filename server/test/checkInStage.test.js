@@ -101,3 +101,31 @@ test('return telemetry refuses ambiguous vehicle identity and gates tracker fall
   assert.match(query,/\$1 = '' AND \$2::text IS NOT NULL/);
   assert.match(query,/\$1 = '' AND \$3::text IS NOT NULL/);
 });
+
+test('quick check-in corrects captured mileage in the stage update and rejects stale notices', async () => {
+  const context = vm.createContext({ module: { exports: {} }, require: () => ({ previousTripOdometerSql: () => 'SELECT NULL AS ending_odometer' }) });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../services/trips/transitionTripStage.js'), 'utf8'), context);
+  const { transitionTripStageInTransaction } = context.module.exports;
+  const trip = { id: 15, workflow_stage: 'check_in', trip_end: '2026-12-14T22:00:00Z',
+    starting_odometer: 12000, ending_odometer: 12100 };
+  const notice = mapCheckInNotice(trip);
+  assert.equal(notice.starting_odometer, 12000);
+  assert.equal(notice.ending_odometer, 12100);
+  const writes = [];
+  const client = { query: async (sql, params) => {
+    if (sql.includes('FOR UPDATE')) return { rows: [trip] };
+    writes.push(params);
+    return { rows: [{ ...trip, workflow_stage: params[1], ending_odometer: params[3] }] };
+  } };
+  const save = finalOdometer => transitionTripStageInTransaction(client, 15, 'awaiting_expenses',
+    { finalOdometer, afterCommit: [] });
+  for (const value of [null, 11999, 12001.5, '12000']) {
+    await assert.rejects(save(value), { statusCode: 400 });
+  }
+  assert.equal(writes.length, 0);
+  assert.equal((await save(12105)).ending_odometer, 12105);
+  assert.equal(writes[0][1], 'awaiting_expenses');
+  trip.workflow_stage = 'awaiting_expenses';
+  await assert.rejects(save(12106), { statusCode: 409 });
+  assert.equal(writes.length, 2);
+});
