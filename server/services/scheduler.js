@@ -838,7 +838,7 @@ async function runPublicAvailabilityCheck() {
     if (shouldDeferForDbPressure("publicAvailability", "website check")) return;
     const { checkPublicAvailability, getPublicFeedUrl } = require("./publicAvailabilityMonitor");
     if (getPublicFeedUrl() && await isIntegrationEnabled("publicAvailability")) {
-      await checkPublicAvailability();
+      await checkPublicAvailability({ repair: pushPublicAvailabilitySnapshotSafe });
     }
   } catch (error) {
     console.warn("[availability] website comparison failed:", error.code || error.name);

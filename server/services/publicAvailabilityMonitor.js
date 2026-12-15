@@ -97,7 +97,7 @@ async function readPublishedAvailability(url) {
   return data?.payload ?? data;
 }
 
-async function runCheck(url) {
+async function runCheck(url, repair) {
   const checkedAt = new Date().toISOString();
   const expected = await getPublicAvailability();
   let result;
@@ -116,6 +116,11 @@ async function runCheck(url) {
   } catch {
     result = { status: 'unavailable', checkedAt, vehicles: [] };
   }
+  // Time alone can change availability between trip edits. Verify once before alerting.
+  if (result.status === 'out_of_sync' && repair) {
+    const pushed = await repair('website availability mismatch');
+    if (pushed) return runCheck(url);
+  }
   if (result.status !== 'in_sync') result.firstDetectedAt = checkedAt;
 
   const { rows } = await pool.query(`INSERT INTO app_settings (key, value, updated_at)
@@ -131,7 +136,7 @@ async function runCheck(url) {
   return rows[0]?.value || null;
 }
 
-async function checkPublicAvailability({ afterPush = false } = {}) {
+async function checkPublicAvailability({ afterPush = false, repair } = {}) {
   const url = getPublicFeedUrl();
   if (!url) return null;
   if (pendingCheck) {
@@ -139,7 +144,7 @@ async function checkPublicAvailability({ afterPush = false } = {}) {
     await pendingCheck.catch(() => null);
     return checkPublicAvailability();
   }
-  pendingCheck = runCheck(url).finally(() => { pendingCheck = null; });
+  pendingCheck = runCheck(url, repair).finally(() => { pendingCheck = null; });
   return pendingCheck;
 }
 

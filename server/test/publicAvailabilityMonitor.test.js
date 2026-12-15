@@ -74,3 +74,34 @@ test('records drift and clears it when the published snapshot matches after a pu
   assert.equal((await checkPublicAvailability({ afterPush: true })).status, 'in_sync');
   assert.equal(writes[2].firstDetectedAt, undefined);
 });
+
+test('scheduled checks repair status drift once before saving an alert', async () => {
+  const writes = [];
+  let published = { ...belle, status: 'available_until_next_booking' };
+  const context = {
+    module: { exports: {} }, URL, AbortSignal,
+    process: { env: { PUBLIC_AVAILABILITY_READ_URL: 'https://example.test/feed' } },
+    fetch: async () => ({ ok: true, json: async () => ({ vehicles: [published] }) }),
+    require: name => name === '../db' ? { query: async (_sql, [, raw]) => {
+      const value = JSON.parse(raw);
+      writes.push(value.status);
+      return { rows: [{ value }] };
+    } } : { getPublicAvailability: async () => [belle] },
+  };
+  vm.runInNewContext(fs.readFileSync(require.resolve('../services/publicAvailabilityMonitor'), 'utf8'), context);
+  const { checkPublicAvailability } = context.module.exports;
+  let pushes = 0;
+  const repair = async () => { pushes++; published = belle; return { ok: true }; };
+  await checkPublicAvailability({ repair });
+  await checkPublicAvailability({ repair });
+  assert.deepEqual(writes, ['in_sync', 'in_sync']);
+  assert.equal(pushes, 1);
+  published = { ...belle, status: 'unavailable' };
+  await checkPublicAvailability({ repair: async () => { pushes++; return { ok: true }; } });
+  assert.equal(pushes, 2);
+  await checkPublicAvailability({ repair: async () => null });
+  published = null;
+  await checkPublicAvailability({ repair });
+  assert.equal(pushes, 2);
+  assert.deepEqual(writes.slice(2), ['out_of_sync', 'out_of_sync', 'unavailable']);
+});
