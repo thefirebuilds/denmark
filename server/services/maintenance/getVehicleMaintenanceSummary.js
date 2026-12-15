@@ -255,6 +255,7 @@ async function getBatteryVoltageHealth(client, vin) {
 }
 
 async function ensureBatteryVoltageInspectionTask(client, vin, batteryHealth) {
+  if (batteryHealth?.currentVoltage == null) return null;
   const batteryRuleResult = await client.query(
     `
       SELECT id
@@ -273,12 +274,21 @@ async function ensureBatteryVoltageInspectionTask(client, vin, batteryHealth) {
       `
         UPDATE maintenance_tasks
         SET
-          status = 'resolved',
+          status = CASE WHEN status = ANY($2::text[]) THEN 'resolved' ELSE status END,
+          trigger_context = COALESCE(trigger_context, '{}'::jsonb) || jsonb_build_object(
+            'voltageRecoveredAt', NOW(),
+            'voltageOutcomeAt', CASE WHEN status = ANY($2::text[]) THEN NOW() ELSE updated_at END
+          ),
           updated_at = NOW()
         WHERE vehicle_vin = $1
           AND task_type = 'battery_voltage_inspection'
           AND source = 'system'
-          AND status = ANY($2::text[])
+          AND NOT (COALESCE(trigger_context, '{}'::jsonb) ? 'voltageRecoveredAt')
+          AND (status = ANY($2::text[]) OR id = (
+            SELECT id FROM maintenance_tasks
+            WHERE vehicle_vin = $1 AND task_type = 'battery_voltage_inspection' AND source = 'system'
+            ORDER BY id DESC LIMIT 1
+          ))
       `,
       [vin, ACTIVE_TASK_STATUSES]
     );
@@ -295,23 +305,21 @@ async function ensureBatteryVoltageInspectionTask(client, vin, batteryHealth) {
 
   const existing = await client.query(
     `
-      SELECT id
+      SELECT id, status, trigger_context->>'voltageRecoveredAt' AS recovered_at
       FROM maintenance_tasks
       WHERE vehicle_vin = $1
-        AND status = ANY($2::text[])
-        AND (
-          rule_id = $3
-          OR (
-            $3::bigint IS NULL
-            AND task_type = 'battery_voltage_inspection'
-          )
-        )
+        AND task_type = 'battery_voltage_inspection'
+        AND source = 'system'
+      ORDER BY (status = ANY($2::text[])) DESC, id DESC
       LIMIT 1
     `,
-    [vin, ACTIVE_TASK_STATUSES, batteryRuleId]
+    [vin, ACTIVE_TASK_STATUSES]
   );
 
-  if (existing.rows[0]) {
+  const previous = existing.rows[0];
+  const previousIsActive = previous && ACTIVE_TASK_STATUSES.includes(previous.status);
+  if (previous && (!previous.recovered_at || previousIsActive)) {
+    if (!previousIsActive) return previous;
     await client.query(
       `
         UPDATE maintenance_tasks
@@ -321,9 +329,9 @@ async function ensureBatteryVoltageInspectionTask(client, vin, batteryHealth) {
           blocks_rental = $4,
           needs_review = true,
           rule_id = COALESCE(rule_id, $5),
-          trigger_context = trigger_context || $6::jsonb,
+          trigger_context = (COALESCE(trigger_context, '{}'::jsonb) - 'voltageRecoveredAt' - 'voltageOutcomeAt') || $6::jsonb,
           updated_at = NOW()
-        WHERE id = $1
+        WHERE id = $1 AND status = ANY($7::text[])
       `,
       [
         existing.rows[0].id,
@@ -337,18 +345,21 @@ async function ensureBatteryVoltageInspectionTask(client, vin, batteryHealth) {
           reason: batteryHealth.inspectionReason,
           batteryHealth,
         }),
+        ACTIVE_TASK_STATUSES,
       ]
     );
-    return existing.rows[0];
+    await client.query(
+      `UPDATE maintenance_tasks
+       SET status = 'canceled',
+           trigger_context = COALESCE(trigger_context, '{}'::jsonb) || '{"duplicateVoltageInspection":true}'::jsonb
+       WHERE vehicle_vin = $1 AND task_type = 'battery_voltage_inspection' AND source = 'system'
+         AND status = ANY($2::text[]) AND id < $3`,
+      [vin, ACTIVE_TASK_STATUSES, previous.id]
+    );
+    return previous;
   }
 
-  const recordedAt = batteryHealth.currentRecordedAt
-    ? new Date(batteryHealth.currentRecordedAt)
-    : new Date();
-  const dateKey = Number.isNaN(recordedAt.getTime())
-    ? new Date().toISOString().slice(0, 10)
-    : recordedAt.toISOString().slice(0, 10);
-  const sourceKey = `battery_voltage_inspection:${vin}:${dateKey}`;
+  const sourceKey = `battery_voltage_inspection:${vin}:episode:${previous?.id ?? "first"}`;
 
   const result = await client.query(
     `
@@ -981,21 +992,34 @@ async function getVehicleMaintenanceSummary(
           estimated_labor_hours,
           actual_labor_hours,
           created_at,
-          updated_at
+          history_at AS updated_at
         FROM (
-          SELECT maintenance_tasks.*,
+          SELECT visible_history.*,
             ROW_NUMBER() OVER (
               PARTITION BY COALESCE(NULLIF(task_type, ''), 'custom'),
                 CASE WHEN task_type IS NULL OR task_type IN ('', 'manual', 'manual_todo', 'custom', 'todo')
                   THEN LOWER(TRIM(COALESCE(title, 'Maintenance task'))) ELSE '' END
-              ORDER BY updated_at DESC, id DESC
+              ORDER BY history_at DESC, id DESC
             ) AS history_rank
-          FROM maintenance_tasks
-          WHERE vehicle_vin = $1
-            AND status IN ('resolved', 'canceled')
+          FROM (
+            SELECT DISTINCT ON (history_key) *, COALESCE(
+              (trigger_context->>'voltageOutcomeAt')::timestamptz, updated_at
+            ) AS history_at,
+              CASE WHEN task_type = 'battery_voltage_inspection' AND source = 'system'
+                  AND COALESCE(source_key, '') NOT LIKE '%:episode:%'
+                THEN 'legacy-battery:' || status || ':' || date_trunc('minute', COALESCE(
+                  (trigger_context->>'voltageOutcomeAt')::timestamptz, updated_at
+                ))::text
+                ELSE id::text END AS history_key
+            FROM maintenance_tasks
+            WHERE vehicle_vin = $1
+              AND status IN ('resolved', 'canceled')
+              AND NOT (COALESCE(trigger_context, '{}'::jsonb) ? 'duplicateVoltageInspection')
+            ORDER BY history_key, id DESC
+          ) visible_history
         ) recent_history
         WHERE history_rank <= 10
-        ORDER BY updated_at DESC, id DESC
+        ORDER BY history_at DESC, id DESC
       `,
       [vin]
     ),
@@ -1027,6 +1051,9 @@ async function getVehicleMaintenanceSummary(
           me.id,
           me.rule_id,
           r.rule_code,
+          me.event_type,
+          me.title,
+          r.title AS rule_title,
           me.performed_at,
           me.odometer_miles,
           me.result,
@@ -1038,9 +1065,9 @@ async function getVehicleMaintenanceSummary(
           me.source,
           me.created_at
         FROM maintenance_events me
-        JOIN maintenance_rules r
-          ON r.id = me.rule_id
-        WHERE r.vehicle_vin = $1
+        LEFT JOIN maintenance_rules r
+          ON r.id = me.rule_id AND r.vehicle_vin = me.vehicle_vin
+        WHERE me.vehicle_vin = $1
         ORDER BY
           r.rule_code ASC,
           CASE
@@ -1113,8 +1140,18 @@ async function getVehicleMaintenanceSummary(
           },
   }));
 
+  const serviceHistory = historyResult.rows.map((row) => ({
+    id: row.id,
+    type: row.rule_code || row.event_type,
+    title: row.title,
+    groupTitle: row.rule_title,
+    performedAt: row.performed_at,
+    odometerMiles: toIntOrNull(row.odometer_miles),
+    result: row.result,
+  }));
   const ruleHistory = historyResult.rows.reduce((acc, row) => {
-  const ruleCode = row.rule_code;
+    const ruleCode = row.rule_code;
+    if (!ruleCode) return acc;
 
     if (!acc[ruleCode]) {
       acc[ruleCode] = [];
@@ -1208,6 +1245,7 @@ async function getVehicleMaintenanceSummary(
     openTaskCounts: buildPriorityCounts(tasks),
     tasks,
     taskHistory,
+    serviceHistory,
     ruleStatuses,
     ruleHistory,
     odometerReadings,

@@ -7,6 +7,7 @@
 const express = require("express");
 const pool = require("../db");
 const { refreshTripTollCaches } = require("../services/tolls/syncTolls");
+const { ensureTollReconciliationSchema, withTripTollInvoiceTotal } = require("../services/tollInvoiceTotals");
 const { ensureTollAuditSchema } = require("../services/tolls/tollAuditService");
 const {
   getTollMetricsDetail,
@@ -84,6 +85,33 @@ router.get("/parking/home-transfers", savedMetricReport('homeTransfers'));
 // Retired: never generate AI briefings, including from stale clients.
 router.all(['/daily-brief', '/daily-brief/context', '/daily-brief/latest'], (req, res) => {
   res.status(410).json({ error: 'Daily business briefings have been retired.' });
+});
+
+router.put("/tolls/trips/:tripId/reconcile-invoices", async (req, res) => {
+  const tripId = Number(req.params.tripId);
+  const amount = req.body?.amount;
+  if (!Number.isSafeInteger(tripId) || tripId <= 0 || !Number.isFinite(amount) || amount <= 0) {
+    return res.status(400).json({ error: "A valid trip and invoice total are required" });
+  }
+  try {
+    await ensureTollReconciliationSchema(pool);
+    const updated = await withTripTollInvoiceTotal(pool, tripId, async (client, invoiceTotal) => {
+      if (invoiceTotal !== amount) return false;
+      const result = await client.query(
+        `UPDATE trips
+         SET toll_charged_total = $2, toll_total = $2, toll_charged_manually = false, updated_at = NOW()
+         WHERE id = $1 AND deleted_at IS NULL AND toll_review_status = 'billed'
+           AND toll_charged_total < $2::numeric`,
+        [tripId, invoiceTotal]
+      );
+      return result.rowCount > 0;
+    });
+    if (!updated) return res.status(409).json({ error: "The invoice or billed total changed. Review the refreshed audit." });
+    return res.json({ ok: true });
+  } catch (err) {
+    console.error("Could not reconcile billed toll invoices:", err);
+    return res.status(500).json({ error: "Could not reconcile billed toll invoices" });
+  }
 });
 
 router.put("/tolls/post-billing/:tripId/covered", async (req, res) => {

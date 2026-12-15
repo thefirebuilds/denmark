@@ -10,6 +10,7 @@
 const express = require("express");
 const pool = require("../db");
 const { pushPublicAvailabilitySnapshotSafe } = require("../services/pushPublicAvailability");
+const { ensureTollReconciliationSchema, manualTollTotalUpdate } = require("../services/tollInvoiceTotals");
 const { refreshTripVehicleOdometer } = require("../services/vehicles/odometerRollupService");
 const { evaluateCloseoutCompleteness } = require("../services/trips/closeoutState");
 const { attachTollSettlement, assertTollsSettled } = require('../services/tolls/settlementWindow');
@@ -1062,6 +1063,7 @@ router.patch("/:id", async (req, res) => {
   const client = await pool.connect();
 
   try {
+    await ensureTollReconciliationSchema(client);
     await client.query("BEGIN");
     await ensureVehicleAliasesTable(client);
 
@@ -1188,6 +1190,7 @@ router.patch("/:id", async (req, res) => {
           has_tolls = COALESCE($12, has_tolls),
           toll_count = COALESCE($13, toll_count),
           toll_total = COALESCE($14, toll_total),
+          ${manualTollTotalUpdate("$14::numeric", "COALESCE($15::text, toll_review_status)")}
           toll_review_status = COALESCE($15, toll_review_status),
           fuel_reimbursement_total = COALESCE($16, fuel_reimbursement_total),
           closed_out = COALESCE($17, closed_out),
@@ -1237,7 +1240,9 @@ router.patch("/:id", async (req, res) => {
         isClosingCanceledTrip ? false : effectiveHasTolls,
         isClosingCanceledTrip ? 0 : effectiveTollCount,
         isClosingCanceledTrip ? 0 : effectiveTollTotal,
-        isClosingCanceledTrip ? "none" : effectiveTollReviewStatus,
+        isClosingCanceledTrip ? "none" :
+          toll_review_status == null && effectiveHasTolls !== false && existingTrip.toll_review_status === "billed"
+            ? "billed" : effectiveTollReviewStatus,
         fuel_reimbursement_total === "" || fuel_reimbursement_total == null
           ? null
           : Number(fuel_reimbursement_total),

@@ -122,6 +122,8 @@ export default function TollAuditDrawer({
   onAssignTrip = null,
   ignoringPostBillingTripId = null,
   onIgnorePostBillingTrip = null,
+  reconcilingTripId = null,
+  onReconcileTollInvoices = null,
   onClose,
 }) {
   const [selectedTripByCharge, setSelectedTripByCharge] = useState({});
@@ -481,6 +483,21 @@ export default function TollAuditDrawer({
                           <div className="toll-audit-equation">
                             {formatCurrency(trip.attributed_toll_amount ?? 0)} attributed - {formatCurrency(trip.charged_toll_amount ?? 0)} billed = {formatCurrency(trip.loss_amount)} loss
                           </div>
+                          {onReconcileTollInvoices && trip.toll_review_status === "billed" &&
+                            trip.charged_toll_amount != null && trip.invoice_toll_amount > trip.charged_toll_amount && (
+                            <div>
+                              <button
+                                type="button"
+                                className="toll-audit-assign__button"
+                                disabled={reconcilingTripId != null}
+                                onClick={() => onReconcileTollInvoices(trip)}
+                              >
+                                {reconcilingTripId === trip.trip_id
+                                  ? "Reconciling..."
+                                  : `Use saved invoices · ${formatCurrency(trip.invoice_toll_amount)}`}
+                              </button>
+                            </div>
+                          )}
                           {trip.billing_snapshot_available ? (
                             <div className="toll-audit-item__details">
                               <span>At billing: {formatCurrency(trip.attributed_at_billing)} attributed</span>

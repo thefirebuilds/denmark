@@ -1186,6 +1186,7 @@ export default function MetricsPanel() {
   const [tollAuditError, setTollAuditError] = useState(null);
   const [assigningTollChargeId, setAssigningTollChargeId] = useState(null);
   const [ignoringPostBillingTripId, setIgnoringPostBillingTripId] = useState(null);
+  const [reconcilingTripId, setReconcilingTripId] = useState(null);
   const [financialDetailOpen, setFinancialDetailOpen] = useState(false);
   const [financialDetailVehicle, setFinancialDetailVehicle] = useState(null);
   const [financialDetailFocus, setFinancialDetailFocus] = useState("expenses");
@@ -1625,6 +1626,31 @@ export default function MetricsPanel() {
     const data = JSON.parse(text);
     setTollAudit(data);
     return data;
+  }
+
+  async function handleReconcileTollInvoices(trip) {
+    setReconcilingTripId(trip.trip_id);
+    setTollAuditError(null);
+    try {
+      const response = await fetch(`${API_BASE}/api/metrics/tolls/trips/${trip.trip_id}/reconcile-invoices`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ amount: trip.invoice_toll_amount }),
+      });
+      if (!response.ok) {
+        const data = await response.json().catch(() => ({}));
+        if (response.status === 409) await reloadTollAuditDetail(selectedRange);
+        throw new Error(data.error || "Could not reconcile billed toll invoices");
+      }
+      await Promise.all([
+        reloadTollAuditDetail(selectedRange),
+        loadMetrics(selectedRange, { resetExpanded: false, showPageLoading: false }),
+      ]);
+    } catch (err) {
+      setTollAuditError(err.message || "Could not reconcile billed toll invoices");
+    } finally {
+      setReconcilingTripId(null);
+    }
   }
 
   async function handleIgnorePostBillingTrip(trip) {
@@ -4210,6 +4236,8 @@ const mileageStats = useMemo(() => {
         onAssignTrip={handleAssignTollTrip}
         ignoringPostBillingTripId={ignoringPostBillingTripId}
         onIgnorePostBillingTrip={handleIgnorePostBillingTrip}
+        reconcilingTripId={reconcilingTripId}
+        onReconcileTollInvoices={handleReconcileTollInvoices}
         onClose={() => setTollAuditOpen(false)}
       />
 

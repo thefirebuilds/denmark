@@ -1367,6 +1367,7 @@ CREATE TABLE public.trips (
     toll_count integer DEFAULT 0 NOT NULL,
     toll_total numeric(10,2) DEFAULT 0.00 NOT NULL,
     toll_charged_total numeric(10,2),
+    toll_charged_manually boolean DEFAULT false NOT NULL,
     toll_review_status text DEFAULT 'none'::text NOT NULL,
     ending_odometer integer,
     mileage_verified boolean DEFAULT false NOT NULL,

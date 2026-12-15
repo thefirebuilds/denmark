@@ -1,5 +1,29 @@
 const { isDisputedReimbursement } = require("./reimbursementStatus");
 
+let reconciliationSchema;
+function ensureTollReconciliationSchema(db) {
+  if (!reconciliationSchema) {
+    reconciliationSchema = db.query(`
+      ALTER TABLE trips ADD COLUMN IF NOT EXISTS toll_charged_manually boolean NOT NULL DEFAULT false
+    `).catch((error) => {
+      reconciliationSchema = null;
+      throw error;
+    });
+  }
+  return reconciliationSchema;
+}
+
+function manualTollTotalUpdate(total, status) {
+  const changed = `(${status}) = 'billed' AND (${total}) IS NOT NULL AND (
+    (${total}) IS DISTINCT FROM toll_total OR toll_charged_total IS NULL
+      OR toll_review_status IS DISTINCT FROM 'billed'
+  )`;
+  return `
+    toll_charged_total = CASE WHEN ${changed} THEN ${total} ELSE toll_charged_total END,
+    toll_charged_manually = CASE WHEN ${changed} THEN true ELSE toll_charged_manually END,
+  `;
+}
+
 function amountInCents(body, label) {
   const match = String(body || "").match(new RegExp(`\\b${label}[\\s-]*\\$([0-9,]+(?:\\.\\d{2})?)`, "i"));
   return match ? Math.round(Number(match[1].replace(/,/g, "")) * 100) : null;
@@ -73,4 +97,7 @@ async function withTripTollInvoiceTotal(pool, tripId, update) {
   }
 }
 
-module.exports = { extractTollAmountFromText, summarizeTollInvoices, withTripTollInvoiceTotal };
+module.exports = {
+  ensureTollReconciliationSchema, manualTollTotalUpdate,
+  extractTollAmountFromText, summarizeTollInvoices, withTripTollInvoiceTotal,
+};

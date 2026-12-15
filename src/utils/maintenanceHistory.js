@@ -26,3 +26,30 @@ export function getUniqueMaintenanceHistory(entries) {
     return true;
   });
 }
+
+export function groupMaintenanceHistory({ taskHistory = [], serviceHistory = [] } = {}) {
+  const groups = new Map();
+  function add(key, title, entry) {
+    if (!groups.has(key)) groups.set(key, { key, title, entries: [] });
+    groups.get(key).entries.push(entry);
+  }
+
+  for (const service of serviceHistory) {
+    const title = service.title?.trim() || "Maintenance service";
+    add(service.type || title.toLowerCase(), service.groupTitle || title, {
+      key: `service:${service.id}`, title, date: service.performedAt, service,
+    });
+  }
+  for (const task of taskHistory) {
+    const type = task.task_type || "custom";
+    const title = task.title?.trim() || "Maintenance task";
+    const key = ["manual", "manual_todo", "custom", "todo"].includes(type)
+      ? `${type}:${title.toLowerCase()}` : type;
+    add(key, title, { key: `task:${task.id}`, title, date: task.updated_at || task.updatedAt, task });
+  }
+
+  return [...groups.values()].map((group) => ({
+    ...group,
+    entries: group.entries.sort((a, b) => new Date(b.date || 0) - new Date(a.date || 0)).slice(0, 10),
+  }));
+}

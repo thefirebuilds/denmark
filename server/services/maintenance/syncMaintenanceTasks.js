@@ -98,9 +98,12 @@ async function closeSatisfiedMaintenanceTasks(client, vehicleVin, options = {}) 
               )
           )
           OR (
-            mt.rule_id = ANY($4::bigint[])
-            OR lower(COALESCE(mt.trigger_context->>'ruleCode', '')) = ANY($5::text[])
-            OR ${getRuleCodeForTaskSql("mt.task_type", "mt.title")} = ANY($5::text[])
+            COALESCE(mt.task_type, '') <> 'battery_voltage_inspection'
+            AND (
+              mt.rule_id = ANY($4::bigint[])
+              OR lower(COALESCE(mt.trigger_context->>'ruleCode', '')) = ANY($5::text[])
+              OR ${getRuleCodeForTaskSql("mt.task_type", "mt.title")} = ANY($5::text[])
+            )
           )
         )
     `,

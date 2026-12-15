@@ -32,6 +32,29 @@ const path = require("node:path");
 const { isDisputedReimbursement } = require("../services/reimbursementStatus");
 const { summarizeTollInvoices, withTripTollInvoiceTotal } = require("../services/tollInvoiceTotals");
 
+test("editing a billed toll total updates the charged amount that sync uses", () => {
+  const { DatabaseSync } = require("node:sqlite");
+  const { manualTollTotalUpdate } = require("../services/tollInvoiceTotals");
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(`CREATE TABLE trips(toll_total NUMERIC, toll_charged_total NUMERIC,
+      toll_review_status TEXT, toll_charged_manually BOOLEAN);
+      INSERT INTO trips VALUES (7.89, 7.89, 'billed', false), (7.89, NULL, 'pending', false);`);
+    const update = db.prepare(`UPDATE trips SET
+      ${manualTollTotalUpdate(":amount", "toll_review_status")}
+      toll_total = :amount`);
+    update.run({ amount: 7.89 });
+    assert.equal(db.prepare("SELECT toll_charged_manually FROM trips WHERE rowid = 1").get().toll_charged_manually, 0);
+    update.run({ amount: 11.51 });
+    const trips = db.prepare("SELECT toll_charged_total, toll_charged_manually FROM trips ORDER BY rowid").all();
+    assert.equal(trips[0].toll_charged_total, 11.51);
+    assert.equal(trips[0].toll_charged_manually, 1);
+    assert.equal(trips[1].toll_charged_total, null);
+  } finally {
+    db.close();
+  }
+});
+
 test("separate toll invoices accumulate, including equal bills and paired automatic notices", async () => {
   const invoice = (subject, day, tolls = "2.24", total = tolls) => ({
     subject,

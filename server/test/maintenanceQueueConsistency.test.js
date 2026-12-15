@@ -1,5 +1,46 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+
+test('one automated battery inspection persists until recovery, even after it is manually resolved', async () => {
+  const source = fs.readFileSync(require.resolve('../services/maintenance/getVehicleMaintenanceSummary'), 'utf8');
+  const start = source.indexOf('async function ensureBatteryVoltageInspectionTask');
+  const end = source.indexOf('function subtractDays', start);
+  const activeStatuses = ['open', 'scheduled', 'in_progress', 'deferred'];
+  const context = vm.createContext({ ACTIVE_TASK_STATUSES: activeStatuses, formatVoltage: String });
+  vm.runInContext(source.slice(start, end), context);
+  const inserted = [];
+  let previous;
+  const client = {
+    async query(sql, args) {
+      if (sql.includes('FROM maintenance_rules')) return { rows: [{ id: 8 }] };
+      if (sql.includes('SELECT id, status')) return { rows: previous ? [previous] : [] };
+      if (sql.includes('INSERT INTO maintenance_tasks')) {
+        inserted.push(args[4]);
+        previous = { id: inserted.length, status: 'open' };
+        return { rows: [previous] };
+      }
+      if (sql.includes("jsonb_build_object(")) {
+        previous.recovered_at = 'recovered';
+        if (activeStatuses.includes(previous.status)) previous.status = 'resolved';
+      }
+      return { rows: [] };
+    },
+  };
+  const reconcile = (health) => context.ensureBatteryVoltageInspectionTask(client, 'VIN', health);
+  const low = { currentVoltage: 11.9, needsInspection: true, tone: 'fail', status: 'Low' };
+  await reconcile(low);
+  await reconcile({ ...low, currentRecordedAt: '2026-12-16T00:00:00Z' });
+  previous.status = 'resolved';
+  await reconcile(low);
+  await reconcile({ currentVoltage: null, needsInspection: false });
+  await reconcile(low);
+  assert.deepEqual(inserted, ['battery_voltage_inspection:VIN:episode:first']);
+  await reconcile({ currentVoltage: 12.8, needsInspection: false });
+  await reconcile(low);
+  assert.deepEqual(inserted, ['battery_voltage_inspection:VIN:episode:first', 'battery_voltage_inspection:VIN:episode:1']);
+});
 
 test('recurring Delavan checks remain in queue despite old passing history and absent mileage thresholds', async () => {
   const { buildQueueItemsFromSummary, buildInspectionHistoryMap } = await import('../../shared/maintenanceQueue.mjs');

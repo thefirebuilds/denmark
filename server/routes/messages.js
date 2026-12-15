@@ -14,7 +14,7 @@ const { getHomeMaintenanceNotices } = require("../services/maintenance/homeMaint
 const { isDisputedReimbursement, getReimbursementPaymentStatus } = require("../services/reimbursementStatus");
 const { getDeploymentInfo } = require("../deploymentInfo");
 const { extractTripLocationsFromText } = require("../services/saveMessage");
-const { extractTollAmountFromText, withTripTollInvoiceTotal } = require("../services/tollInvoiceTotals");
+const { ensureTollReconciliationSchema, extractTollAmountFromText, withTripTollInvoiceTotal } = require("../services/tollInvoiceTotals");
 const {
   getBridgeAlertSettings,
   isAndroidBridgeEnabled,
@@ -267,6 +267,7 @@ async function reconcileReadReimbursementInvoices(messageIds = []) {
   );
 
   if (!ids.length) return { updatedTrips: 0 };
+  await ensureTollReconciliationSchema(db);
 
   const { rows } = await db.query(
     `
@@ -315,11 +316,13 @@ async function reconcileReadReimbursementInvoices(messageIds = []) {
         UPDATE trips
         SET
           toll_charged_total = CASE
-            WHEN $2::numeric IS NOT NULL THEN $2::numeric
+            WHEN NOT toll_charged_manually AND $2::numeric IS NOT NULL THEN $2::numeric
             ELSE toll_charged_total
           END,
+          toll_charged_manually = toll_charged_manually
+            AND NOT ($2::numeric IS NOT NULL AND $2::numeric IS NOT DISTINCT FROM toll_charged_total),
           toll_total = CASE
-            WHEN $2::numeric IS NOT NULL THEN $2::numeric
+            WHEN NOT toll_charged_manually AND $2::numeric IS NOT NULL THEN $2::numeric
             ELSE toll_total
           END,
           has_tolls = CASE

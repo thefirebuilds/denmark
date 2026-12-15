@@ -656,7 +656,7 @@ function extractInvoiceAmount(text, label) {
   return null;
 }
 
-const { extractTollAmountFromText, withTripTollInvoiceTotal } = require("./tollInvoiceTotals");
+const { ensureTollReconciliationSchema, extractTollAmountFromText, withTripTollInvoiceTotal } = require("./tollInvoiceTotals");
 
 function extractFuelReimbursementFromText(normalizedTextBody) {
   const text = String(normalizedTextBody || "");
@@ -700,6 +700,7 @@ async function applyTripCloseoutSignalsFromMessage({
   const tollAmount = extractTollAmountFromText(normalizedTextBody);
   const tollInvoice = tollAmount != null;
   const fuelInvoice = extractFuelReimbursementFromText(normalizedTextBody);
+  await ensureTollReconciliationSchema(pool);
 
   const updateTrip = (client, tollTotal) => client.query(
     `
@@ -715,10 +716,12 @@ async function applyTripCloseoutSignalsFromMessage({
           ELSE has_tolls
         END,
         toll_charged_total = CASE
-          WHEN $2::boolean AND $3::numeric IS NOT NULL
+          WHEN NOT toll_charged_manually AND $2::boolean AND $3::numeric IS NOT NULL
             THEN COALESCE($3::numeric, toll_charged_total)
           ELSE toll_charged_total
         END,
+        toll_charged_manually = toll_charged_manually
+          AND NOT ($2::boolean AND $3::numeric IS NOT NULL AND $3::numeric IS NOT DISTINCT FROM toll_charged_total),
         toll_review_status = CASE
           WHEN $2::boolean OR COALESCE(has_tolls, false) = TRUE THEN 'billed'
           ELSE toll_review_status

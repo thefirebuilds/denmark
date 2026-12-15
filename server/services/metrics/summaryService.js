@@ -1132,6 +1132,7 @@ async function getTollMetricsDetail(rangeKey = "30d") {
           charged_toll_amount: chargedTollAmount,
           attributed_toll_amount: attributedTollAmount,
           toll_delta: -amount,
+          invoice_toll_amount: invoice?.charged_toll_amount ?? null,
           toll_review_status: getNormalizedTollStatus(trip),
           workflow_stage: trip.workflow_stage || null,
           expense_status: trip.expense_status || null,

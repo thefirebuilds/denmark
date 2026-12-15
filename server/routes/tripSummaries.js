@@ -7,6 +7,7 @@
 const express = require("express");
 const pool = require("../db");
 const { pushPublicAvailabilitySnapshotSafe } = require("../services/pushPublicAvailability");
+const { ensureTollReconciliationSchema, manualTollTotalUpdate } = require("../services/tollInvoiceTotals");
 const { refreshTripVehicleOdometer } = require("../services/vehicles/odometerRollupService");
 const { evaluateCloseoutCompleteness } = require("../services/trips/closeoutState");
 const { assertTollsSettled, attachTollSettlement } = require('../services/tolls/settlementWindow');
@@ -822,6 +823,7 @@ router.patch("/:id", async (req, res) => {
   const client = await pool.connect();
 
   try {
+    await ensureTollReconciliationSchema(client);
     await client.query("BEGIN");
 
     const existingTripResult = await client.query(
@@ -963,6 +965,7 @@ router.patch("/:id", async (req, res) => {
           has_tolls = CASE WHEN $28::boolean THEN $29 ELSE has_tolls END,
           toll_count = CASE WHEN $30::boolean THEN $31 ELSE toll_count END,
           toll_total = CASE WHEN $32::boolean THEN $33 ELSE toll_total END,
+          ${manualTollTotalUpdate("CASE WHEN $32::boolean THEN $33::numeric END", "CASE WHEN $34::boolean THEN $35::text ELSE toll_review_status END")}
           toll_review_status = CASE WHEN $34::boolean THEN $35 ELSE toll_review_status END,
           closed_out = CASE WHEN $36::boolean THEN $37 ELSE closed_out END,
           closed_out_at = CASE WHEN $38::boolean THEN $39::timestamptz ELSE closed_out_at END,
@@ -1028,11 +1031,12 @@ router.patch("/:id", async (req, res) => {
         tollFieldsWereProvided || hasField("toll_count"),
         normalizedTollCount,
 
-        tollFieldsWereProvided || hasField("toll_total"),
+        hasField("toll_total") || (tollFieldsWereProvided && normalizedHasTolls === false),
         normalizedTollTotal,
 
         tollFieldsWereProvided || hasField("toll_review_status"),
-        normalizedTollReviewStatus,
+        !hasField("toll_review_status") && normalizedHasTolls && existingTrip.toll_review_status === "billed"
+          ? "billed" : normalizedTollReviewStatus,
 
         hasField("closed_out"),
         typeof closed_out === "boolean" ? closed_out : null,
