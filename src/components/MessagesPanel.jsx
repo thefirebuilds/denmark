@@ -1950,47 +1950,62 @@ function buildBookingComparisonRows(message) {
 }
 
 function QuickCheckIn({ message, onSaved }) {
-  const [saving, setSaving] = useState(false);
+  const [saving, setSaving] = useState(null);
+  const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
 
   async function submit(event) {
     event.preventDefault();
     if (saving) return;
+    const advance = event.nativeEvent.submitter?.value === "advance";
     const miles = event.currentTarget.elements.miles.valueAsNumber;
-    setSaving(true);
+    setSaving(advance ? "advance" : "mileage");
     setError("");
+    setNotice("");
     try {
-      const response = await fetch(`${API_BASE}/api/trips/${message.trip_id}/stage`, {
+      const endpoint = `${API_BASE}/api/trips/${message.trip_id}${advance ? "/stage" : ""}`;
+      const response = await fetch(endpoint, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ workflow_stage: "awaiting_expenses", ending_odometer: miles }),
+        body: JSON.stringify({
+          ending_odometer: miles,
+          ...(advance ? { workflow_stage: "awaiting_expenses" } : { checkout_mileage_only: true }),
+        }),
       });
-      const trip = await response.json();
-      if (!response.ok) throw new Error(trip.error || "Unable to save check-in.");
-      onSaved(trip);
+      const trip = await response.json().catch(() => null);
+      if (!response.ok || !trip) throw new Error(trip?.error || "Unable to save checkout mileage.");
+      onSaved(trip, advance);
+      if (!advance) setNotice("Mileage saved.");
     } catch (err) {
-      setError(err.message || "Unable to save check-in.");
-      setSaving(false);
+      setError(err.message || "Unable to save checkout mileage.");
+    } finally {
+      setSaving(null);
     }
   }
 
   return (
-    <form className="message-actions" style={{ flexWrap: "wrap", alignItems: "end" }}
+    <form className="message-checkout"
       onClick={(event) => event.stopPropagation()} onSubmit={submit}>
-      <label style={{ display: "grid", gap: 4 }}>
-        Final odometer (mi)
+      <label className="message-checkout__field">
+        Checkout odometer (mi)
         <input name="miles" type="number" inputMode="numeric" required step="1"
           min={Math.max(1, Number(message.starting_odometer) || 1)} max="2147483647"
-          defaultValue={message.ending_odometer ?? ""} disabled={saving}
-          style={{ width: "10em", padding: "6px 8px", borderRadius: 6 }} />
+          defaultValue={message.ending_odometer ?? ""} disabled={Boolean(saving)}
+          onChange={() => { setNotice(""); setError(""); }} />
         {message.starting_odometer != null && (
           <small>Start: {Number(message.starting_odometer).toLocaleString("en-US")} mi</small>
         )}
       </label>
-      <button type="submit" className="message-action" disabled={saving}>
-        {saving ? "Saving?" : "Move to Awaiting Expenses"}
-      </button>
-      {error && <small role="alert">{error}</small>}
+      <div className="message-actions">
+        <button type="submit" value="mileage" className="message-action" disabled={Boolean(saving)}>
+          {saving === "mileage" ? "Saving…" : "Save Mileage"}
+        </button>
+        <button type="submit" value="advance" className="message-action" disabled={Boolean(saving)}>
+          {saving === "advance" ? "Moving…" : "Move to Awaiting Expenses"}
+        </button>
+      </div>
+      {notice && <small className="message-checkout__feedback" role="status">{notice}</small>}
+      {error && <small className="message-checkout__feedback message-checkout__feedback--error" role="alert">{error}</small>}
     </form>
   );
 }
@@ -3899,14 +3914,22 @@ async function handleExportGuestInspectionSheet(message) {
                   </div>
                 )}
                 {message.type === "check_in_required" && message.trip_id && (
-                  <QuickCheckIn key={message.trip_id} message={message} onSaved={(trip) => {
+                  <QuickCheckIn key={message.trip_id} message={message} onSaved={(trip, advanced) => {
+                    invalidateLiveQueueCache();
+                    window.dispatchEvent(new CustomEvent("denmark:trip-updated", { detail: trip }));
+                    if (!advanced) {
+                      const updateMileage = (item) => item.id === message.id
+                        ? { ...item, ending_odometer: trip.ending_odometer }
+                        : item;
+                      messagesRef.current = messagesRef.current.map(updateMileage);
+                      setMessages((current) => current.map(updateMileage));
+                      return;
+                    }
                     rememberResolvedMessages([message.id]);
                     const keep = (item) => item.id !== message.id;
                     messagesRef.current = messagesRef.current.filter(keep);
                     setMessages((current) => current.filter(keep));
                     setNewMessageIds((ids) => ids.filter((id) => id !== message.id));
-                    invalidateLiveQueueCache();
-                    window.dispatchEvent(new CustomEvent("denmark:trip-updated", { detail: trip }));
                     notifyMessageStatsUpdated();
                     void loadMessages(false, { forceFull: true });
                   }} />

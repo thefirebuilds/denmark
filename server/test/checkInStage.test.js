@@ -19,12 +19,17 @@ test('check-in deadline is 24 elapsed hours after trip end with stable notice id
 test('normal progression requires check-in before awaiting expenses', () => {
   const context = vm.createContext({ module:{exports:{}}, require:()=>({}) });
   vm.runInContext(fs.readFileSync(path.join(__dirname,'../services/trips/transitionTripStage.js'),'utf8'),context);
-  const {canTransition,getAllowedNextStages}=context.module.exports;
+  const {assertCheckoutMileage,canTransition,getAllowedNextStages}=context.module.exports;
   assert.equal(canTransition('in_progress','check_in'),true);
   assert.equal(canTransition('in_progress','awaiting_expenses'),false);
   assert.equal(canTransition('check_in','awaiting_expenses'),true);
   assert.equal(getAllowedNextStages('check_in')[0],'awaiting_expenses');
   assert.equal(canTransition('check_in','complete'),false);
+  const trip = { workflow_stage: 'check_in', starting_odometer: 99000 };
+  assert.doesNotThrow(() => assertCheckoutMileage(trip, 99100));
+  assert.throws(() => assertCheckoutMileage(trip, 98999), { statusCode: 400 });
+  assert.throws(() => assertCheckoutMileage(trip, 99100.5), { statusCode: 400 });
+  assert.throws(() => assertCheckoutMileage({ ...trip, workflow_stage: 'awaiting_expenses' }, 99100), { statusCode: 409 });
 });
 test('telemetry return rule uses the trip launch location and advances directly to check-in', async () => {
   const calls = [];

@@ -41,6 +41,7 @@ const { isIntegrationEnabled } = require("./integrations/integrationSettings");
 const pool = require("../db");
 const { refreshDueReport, getSavedReport } = require('./metrics/metricReportCache');
 let metricReportIntervalHandle = null;
+let operationsForecastIntervalHandle = null;
 
 let bankingSyncInProgress = false;
 let bankingSyncIntervalHandle = null;
@@ -859,6 +860,13 @@ function startScheduler() {
   }).catch(() => null);
 
   const everyFifteenMinutesMs = 15 * 60 * 1000;
+  if (!operationsForecastIntervalHandle) {
+    operationsForecastIntervalHandle = scheduleIntervalTask("operationsForecast", 30 * 60000, 4 * 60000, async () => {
+      if (shouldDeferForDbPressure("operationsForecast", "interval")) return;
+      const { getForecast } = require("./metrics/operationsForecastService");
+      await getForecast(pool, { horizon: "14d", period: "90" });
+    });
+  }
   if (!publicAvailabilityCheckIntervalHandle) {
     publicAvailabilityCheckIntervalHandle = scheduleIntervalTask("publicAvailabilityCheck",
       everyFifteenMinutesMs, everyFifteenMinutesMs, runPublicAvailabilityCheck);
@@ -1017,6 +1025,8 @@ function startScheduler() {
 }
 
 function stopScheduler() {
+  stopScheduledInterval(operationsForecastIntervalHandle);
+  operationsForecastIntervalHandle = null;
   stopScheduledInterval(publicAvailabilityCheckIntervalHandle);
   publicAvailabilityCheckIntervalHandle = null;
   require('./database/weeklyBackup').weeklyBackupService().stop?.();

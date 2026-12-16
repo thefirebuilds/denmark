@@ -10,6 +10,7 @@ import MetricsDashboardLayout, { MetricsLayoutCard } from "./metrics/MetricsDash
 import OffTripMilesDrawer from "./metrics/OffTripMilesDrawer";
 import TollStat from "./metrics/TollStat";
 import TollAuditDrawer from "./metrics/TollAuditDrawer";
+import OperationsForecast from "./metrics/OperationsForecast";
 import VehicleComparisonRow from "./metrics/VehicleComparisonRow";
 import VehicleFinancialDrawer from "./metrics/VehicleFinancialDrawer";
 import RevenueSpendProgress from './metrics/RevenueSpendProgress';
@@ -1134,6 +1135,7 @@ function CapitalBasisProgress({ stats }) {
 }
 
 export default function MetricsPanel() {
+  const [showOperationsForecast, setShowOperationsForecast] = useState(false);
   const [allTimeSummary, setAllTimeSummary] = useState(null);
   const [recoveryPaceSummary, setRecoveryPaceSummary] = useState(null);
   const [recoveryTrends, setRecoveryTrends] = useState(null);
@@ -2494,8 +2496,13 @@ const mileageStats = useMemo(() => {
     }
   }
 
+  if (showOperationsForecast) return <OperationsForecast onBack={() => setShowOperationsForecast(false)} />;
+
   return (
     <div className="metrics-panel">
+      <button type="button" className="metrics-topbar__button" onClick={() => setShowOperationsForecast(true)}>
+        Operations Forecast
+      </button>
       {loading && <div>Loading metrics…</div>}
       {error && <div>Failed to load metrics: {error}</div>}
 

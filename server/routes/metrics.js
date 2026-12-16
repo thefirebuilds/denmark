@@ -32,6 +32,28 @@ router.get('/off-trip-audit/activity', requirePermission('telemetry.read'), asyn
 const { limitMetricRead } = require("../services/metrics/metricReadLimiter");
 const { savedMetricReport } = require("../services/metrics/metricReportCache");
 const { saveAdminActivity } = require("../services/metrics/adminActivityService");
+const operationsForecast = require("../services/metrics/operationsForecastService");
+
+function operationsEndpoint(action) {
+  return async (req, res) => {
+    try {
+      res.set("Cache-Control", "no-store");
+      res.json(await action(req));
+    } catch (error) {
+      if (!error.statusCode) console.error("[operations forecast]", error);
+      res.status(error.statusCode || 500).json({ error: error.statusCode ? error.message : "Operations Forecast could not complete the request." });
+    }
+  };
+}
+
+router.get("/operations-forecast", operationsEndpoint(req => operationsForecast.getForecast(pool, req.query)));
+router.post("/operations-forecast/refresh", operationsEndpoint(req => operationsForecast.getForecast(pool, req.body, { refresh: true })));
+router.get("/operations-forecast/settings", operationsEndpoint(() => operationsForecast.getMetadata(pool)));
+router.put("/operations-forecast/settings", operationsEndpoint(req => operationsForecast.saveSettings(pool, req.body)));
+router.post("/operations-forecast/scenario", operationsEndpoint(req => operationsForecast.compareScenario(pool, req.body)));
+router.post("/operations-forecast/labor", operationsEndpoint(req => operationsForecast.recordLabor(pool, req.body)));
+router.post("/operations-forecast/briefing/:id", operationsEndpoint(req => operationsForecast.briefing(pool, req.params.id, { refresh: req.body?.refresh === true })));
+router.get("/operations-forecast/accuracy", operationsEndpoint(() => operationsForecast.accuracy(pool)));
 
 router.post('/admin-activity', async (req, res) => {
   try {

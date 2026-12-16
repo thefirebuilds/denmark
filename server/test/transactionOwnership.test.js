@@ -96,6 +96,8 @@ test('return observation and stage change share the owner connection without nes
     return client;
   }, query: () => assert.fail('helper escaped to the global pool') };
   const transitionContext = loadService('trips/transitionTripStage.js', {
+    './odometerBookends': require('../services/trips/odometerBookends'),
+    '../vehicles/odometerRollupService': { refreshTripVehicleOdometer: async () => {} },
     '../../db': pool, '../withTransaction': { withTransaction },
     '../physicalAlerts/runtime': { buildRuntime: () => ({}) },
     '../physicalAlerts/bookingAlertReconciler': { reconcileBookingAlerts: async () => {
@@ -194,6 +196,8 @@ test('public transition owns exactly one transaction and rejects invalid input b
     return { rows: [] };
   }, release: () => { released = true; } };
   const context = loadService('trips/transitionTripStage.js', {
+    './odometerBookends': require('../services/trips/odometerBookends'),
+    '../vehicles/odometerRollupService': { refreshTripVehicleOdometer: async () => {} },
     '../../db': { connect: async () => { acquired++; return client; } },
     '../withTransaction': { withTransaction },
     '../physicalAlerts/runtime': { buildRuntime: () => ({}) },

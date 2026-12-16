@@ -468,6 +468,16 @@ async function updateTripSpeedStats(client, trip) {
   );
 }
 
+function assertCheckoutMileage(trip, miles) {
+  if (trip.workflow_stage !== "check_in" || trip.closed_out || trip.deleted_at ||
+      trip.canceled_at || String(trip.status || "").toLowerCase() === "canceled") {
+    throw Object.assign(new Error("This trip is no longer eligible for check-in. Refresh the queue."), { statusCode: 409 });
+  }
+  if (!Number.isInteger(miles) || miles < 1 || miles > 2147483647 || miles < Number(trip.starting_odometer)) {
+    throw Object.assign(new Error("Enter a positive whole-mile reading at least as high as the starting odometer."), { statusCode: 400 });
+  }
+}
+
 async function transitionTripStage(tripId, nextStage, options = {}) {
   validateTransitionInput(tripId, nextStage);
   return withTransaction(pool, (client, afterCommit) =>
@@ -539,14 +549,10 @@ async function transitionTripStageInTransaction(client, tripId, nextStage, optio
     const currentStage = trip.workflow_stage;
     const { finalOdometer } = options;
     if (finalOdometer !== undefined) {
-      if (currentStage !== "check_in" || normalizedNextStage !== "awaiting_expenses" ||
-          trip.closed_out || trip.deleted_at || trip.status === "canceled") {
+      if (normalizedNextStage !== "awaiting_expenses") {
         throw Object.assign(new Error("This trip is no longer eligible for check-in. Refresh the queue."), { statusCode: 409 });
       }
-      if (!Number.isInteger(finalOdometer) || finalOdometer < 1 || finalOdometer > 2147483647 ||
-          finalOdometer < Number(trip.starting_odometer)) {
-        throw Object.assign(new Error("Enter a positive whole-mile reading at least as high as the starting odometer."), { statusCode: 400 });
-      }
+      assertCheckoutMileage(trip, finalOdometer);
     }
 
     if (currentStage === normalizedNextStage) {
@@ -831,6 +837,7 @@ async function transitionTripStageInTransaction(client, tripId, nextStage, optio
 }
 
 module.exports = {
+  assertCheckoutMileage,
   transitionTripStage,
   transitionTripStageInTransaction,
   canTransition,

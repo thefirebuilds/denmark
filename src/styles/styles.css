@@ -1528,6 +1528,45 @@ body {
   font-size: 0.9rem;
 }
 
+.message-checkout {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 10px 14px;
+  margin-top: 10px;
+  padding: 12px;
+  background: #111b2e;
+  border: 1px solid #293a54;
+  border-radius: 10px;
+  color: #dce8fb;
+}
+
+.message-checkout__field {
+  display: grid;
+  gap: 4px;
+  font-size: 0.82rem;
+}
+
+.message-checkout__field input {
+  width: 10em;
+  padding: 6px 8px;
+  border: 1px solid #435775;
+  border-radius: 6px;
+  background: #0b1424;
+  color: inherit;
+  color-scheme: dark;
+  font: inherit;
+}
+
+.message-checkout__feedback {
+  flex-basis: 100%;
+  color: #a9ddbc;
+}
+
+.message-checkout__feedback--error {
+  color: #ffb6b6;
+}
+
 .message-actions {
   display: flex;
   align-items: center;

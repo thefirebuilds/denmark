@@ -36,6 +36,7 @@ const {
 
 const {
   transitionTripStage,
+  assertCheckoutMileage,
   ALLOWED_TRANSITIONS,
 } = require("../services/trips/transitionTripStage");
 
@@ -1074,6 +1075,7 @@ router.patch("/:id", async (req, res) => {
           t.status,
           t.workflow_stage,
           t.canceled_at,
+          t.deleted_at,
           t.trip_end,
           t.starting_odometer,
           t.ending_odometer,
@@ -1094,6 +1096,7 @@ router.patch("/:id", async (req, res) => {
           ON CAST(v.turo_vehicle_id AS text) = CAST(t.turo_vehicle_id AS text)
         WHERE t.id = $1
         LIMIT 1
+        FOR UPDATE OF t
       `,
       [tripId]
     );
@@ -1104,6 +1107,14 @@ router.patch("/:id", async (req, res) => {
     }
 
     const existingTrip = existingTripResult.rows[0];
+    if (req.body?.checkout_mileage_only === true) {
+      try {
+        assertCheckoutMileage(existingTrip, ending_odometer);
+      } catch (error) {
+        await client.query("ROLLBACK");
+        return res.status(error.statusCode).json({ error: error.message });
+      }
+    }
     const isCanceledTrip =
       String(existingTrip.status || "").toLowerCase() === "canceled" ||
       String(existingTrip.workflow_stage || "").toLowerCase() === "canceled" ||
