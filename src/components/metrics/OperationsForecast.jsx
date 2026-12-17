@@ -392,7 +392,8 @@ export default function OperationsForecast({ onBack }) {
         <h2>{compare ? "Hypothetical scenario" : "Executive summary"}</h2>
         {!forecast.coverage.predictionAvailable && <p className="operations-risk">Committed workload only. {forecast.coverage.adequate
           ? "Confirm booking rules for at least one eligible listing in Forecast settings."
-          : "At least five dated bookings across 14 observed days are needed for incremental forecasts."}</p>}
+          : "Incremental forecasts need 14 observed days and at least five dated bookings or completed rental windows."}</p>}
+        {forecast.coverage.demandModel === "weekday_departures" && <p>Forecast based on weekday departures, observed rental lengths, and available fleet exposure. Booking arrival estimates are unavailable in this view.</p>}
         <dl className="operations-kpis">
           {[["Expected labor · 7 days", hours(executive.expected)], ["Committed labor · 7 days", hours(executive.committed)],
             ["P90 labor · 7 days", hours(executive.p90)], ["Busiest day", displayDate(executive.busiest)],
@@ -441,6 +442,7 @@ export default function OperationsForecast({ onBack }) {
       <details className="operations-disclosure"><summary>Forecast methodology and data quality</summary>
         <p>{forecast.iterations.toLocaleString()} complete simulations resample comparable weekdays, preserving observed clusters of bookings.
           {" "}The engine uses observed booking times, lead times and trip lengths, and allocates them only to verified listings with space.</p>
+        <p>When booking timestamps are sparse, simulations use historical weekday launch times and pair each launch with its observed or scheduled rental length to estimate the return workload.</p>
         <p>{forecast.coverage.sample} dated noncanceled bookings. Observed return timestamps cover {forecast.history.actualReturns} historical return events.
           {" "}Scheduled times supply the remaining history. Work windows are evaluated in 15-minute slots for one operator.</p>
         {(forecast.coverage.missingLocations > 0 || forecast.coverage.unlinked > 0) && <p>

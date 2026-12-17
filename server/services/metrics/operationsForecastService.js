@@ -14,7 +14,7 @@ if (!isMainThread) {
 
 const SETTINGS_KEY = "metrics.operationsForecast.config";
 const CACHE_AGE = 30 * 60000;
-const VERSION = 2;
+const VERSION = 3;
 let schema;
 const running = new Map();
 const refreshFailures = new Map();

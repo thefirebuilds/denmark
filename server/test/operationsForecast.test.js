@@ -44,6 +44,23 @@ test("predictions are reproducible for a completely idle fleet and preserve book
   assert.equal(a.distribution.reduce((sum, [, value]) => sum + value, 0), 1);
 });
 
+test("weekday launches and returns forecast an empty schedule without booking timestamps", () => {
+  const trips = Array.from({ length: 8 }, (_, index) => {
+    const start = local("2026-12-12T10:00").minus({ weeks: index });
+    return trip(index + 30, start.toISO(), start.plus({ days: 2 }).toISO());
+  });
+  const result = run({ trips });
+  assert.equal(result.coverage.demandModel, "weekday_departures");
+  assert.equal(result.timeline.length, 0);
+  assert.equal(result.surge[0].bookings, null);
+  assert.equal(result.fleet[0].booking, null);
+  assert.ok(result.daily.find(day => day.weekday === 6).departures > 0);
+  assert.ok(result.daily.find(day => day.weekday === 1).returns > 0);
+  assert.ok(result.executive.expected > 0);
+  const restricted = run({ trips, config: { ...config, listingRules: { 1: { ...rules, advanceHours: 168 } } } });
+  assert.equal(restricted.executive.departureVolume, 0);
+});
+
 test("booked, snoozed, blocked or unverified vehicles receive no overlapping predictions", () => {
   const occupied = { ...future, trip_start: "2026-12-15T12:00:00-06:00", trip_end: "2027-01-15T12:00:00-06:00" };
   for (const changes of [

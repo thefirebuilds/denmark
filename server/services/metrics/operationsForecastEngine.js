@@ -336,7 +336,11 @@ function runForecast(input, options = {}) {
   calendar.reportEnd = end;
   const visibleDays = calendar.days.filter(day => day.start < end);
   const history = historyAnalysis({ trips, vehicles, now, period, config, learned });
-  const adequate = history.lead.count >= 5 && history.samples.length >= 14;
+  const departureSamples = history.samples.reduce((total, day) => total + day.launches.length, 0);
+  const demandModel = history.samples.length < 14 ? null :
+    history.lead.count >= 5 ? "bookings" : departureSamples >= 5 ? "weekday_departures" : null;
+  const adequate = demandModel !== null;
+  const usesDepartures = demandModel === "weekday_departures";
   const exposureKnown = history.samples.some(day => day.exposure > 0);
   const plan = [];
   for (const trip of pending) {
@@ -386,7 +390,7 @@ function runForecast(input, options = {}) {
   });
   const vehicleDemand = new Map();
   for (const sample of history.samples.slice(-180)) {
-    for (const booking of sample.bookings) vehicleDemand.set(booking.vehicle_id, (vehicleDemand.get(booking.vehicle_id) || 0) + 1);
+    for (const trip of usesDepartures ? sample.launches : sample.bookings) vehicleDemand.set(trip.vehicle_id, (vehicleDemand.get(trip.vehicle_id) || 0) + 1);
   }
   const averageDemand = Math.max(1, mean(eligible.map(vehicle => vehicleDemand.get(vehicle.id) || 0)));
   const cancellation = config.useHistoricalCancellation && history.reservations >= 20
@@ -413,18 +417,23 @@ function runForecast(input, options = {}) {
         const day = calendar.days[dayIndex];
         const atDay = Math.max(now, day.start);
         const idleCount = eligible.filter(vehicle => !available.get(vehicle.id).some(([start, finish]) => start <= atDay && finish > atDay + 24 * HOUR)).length;
-        const multiplier = exposureKnown && sample.exposure > 0 ? Math.min(2, idleCount / sample.exposure) : 1;
-        const volume = sample.bookings.length * multiplier;
+        const exposure = usesDepartures ? sample.launchExposure : sample.exposure;
+        const multiplier = exposure > 0 ? Math.min(2, idleCount / exposure) : 1;
+        const observations = usesDepartures ? sample.launches : sample.bookings;
+        const volume = observations.length * multiplier;
         const count = Math.min(eligible.length * 2, Math.floor(volume) + Number(random() < volume % 1));
         for (let booking = 0; booking < count; booking++) {
-          const draw = sample.bookings[Math.floor(random() * sample.bookings.length)];
-          const created = day.start + Math.floor((draw.booked - sample.start) / SLOT) * SLOT;
-          const start = created + Math.ceil((draw.requestedStart - draw.booked) / SLOT) * SLOT;
-          const finish = start + Math.ceil((draw.requestedEnd - draw.requestedStart) / SLOT) * SLOT;
-          if (created < now || created >= simulationEnd) continue;
+          const draw = observations[Math.floor(random() * observations.length)];
+          const created = usesDepartures ? null : day.start + Math.floor((draw.booked - sample.start) / SLOT) * SLOT;
+          const start = usesDepartures
+            ? day.start + Math.floor(((draw.actualStart || draw.start) - sample.start) / SLOT) * SLOT
+            : created + Math.ceil((draw.requestedStart - draw.booked) / SLOT) * SLOT;
+          const duration = usesDepartures ? (draw.actualEnd || draw.end) - (draw.actualStart || draw.start) : draw.requestedEnd - draw.requestedStart;
+          const finish = start + Math.ceil(duration / SLOT) * SLOT;
+          if (usesDepartures ? start < now || start >= simulationEnd : created < now || created >= simulationEnd) continue;
           const compatible = eligible.filter(vehicle => {
             const rule = scenarioConfig.listingRules[vehicle.id];
-            return start - created >= rule.advanceHours * HOUR &&
+            return start - (created ?? now) >= rule.advanceHours * HOUR &&
               finish - start >= rule.minHours * HOUR && finish - start <= rule.maxHours * HOUR &&
               ((!draw.departureAirport && !draw.returnAirport) || rule.airport) &&
               !blackoutCache.get(vehicle.id).some(([a, b]) => start < b && finish > a) &&
@@ -486,7 +495,7 @@ function runForecast(input, options = {}) {
     distribution.set(selected.length, (distribution.get(selected.length) || 0) + 1);
     for (const vehicle of eligible) {
       const record = vehicleTotals.get(vehicle.id);
-      record.booked += Number(additions.some(item => item.vehicle.id === vehicle.id && item.created < end));
+      record.booked += Number(additions.some(item => item.vehicle.id === vehicle.id && item.created !== null && item.created < end));
       record.departed += Number(selected.some(item => item.vehicle.id === vehicle.id));
       record.minutes += extraEvents.filter(event => event.vehicleId === vehicle.id && event.at < end)
         .reduce((sum, event) => sum + event.activities.reduce((total, activity) => total + activityMinutes(activity), 0), 0);
@@ -494,7 +503,7 @@ function runForecast(input, options = {}) {
     surge.forEach(bucket => {
       const limit = now + bucket.hours * HOUR;
       const departures = additions.filter(item => item.start < limit);
-      bucket.bookings += additions.filter(item => item.created < limit).length;
+      bucket.bookings += additions.filter(item => item.created !== null && item.created < limit).length;
       bucket.thresholds = bucket.thresholds.map((value, index) => value + Number(departures.length > index));
       bucket.all += Number(predictionIdle.length > 0 && predictionIdle.every(vehicle => departures.some(item => item.vehicle.id === vehicle.id)));
     });
@@ -531,7 +540,7 @@ function runForecast(input, options = {}) {
       for (const [a, b] of blocked) if (earliest < b && earliest + rule.minHours * HOUR > a) earliest = b;
     }
     return { id: vehicle.id, name: vehicle.name, readiness: ready, idleHours: !isRented && last ? round((now - last) / HOUR) : null,
-      next: next ?? null, earliest, booking: totals && adequate ? totals.booked / n : null,
+      next: next ?? null, earliest, booking: totals && demandModel === "bookings" ? totals.booked / n : null,
       departure: totals && adequate ? totals.departed / n : null, labor: totals && adequate ? round(totals.minutes / n / 60) : null };
   });
   const consolidation = plan.filter(event => event.airport && event.phase === "departure").flatMap(departure =>
@@ -546,14 +555,14 @@ function runForecast(input, options = {}) {
     committedDepartures: plan.filter(item => item.phase === "departure" && item.at < end).map(({ at, tripId }) => ({ at, tripId })),
     illustrative: illustrative.sort((a, b) => (a.assigned ?? a.earliest) - (b.assigned ?? b.earliest)),
     consolidation: consolidation.filter(item => item.at < end), distribution: [...distribution].sort(([a], [b]) => a - b).map(([count, total]) => [count, total / n]),
-    surge: surge.map(bucket => ({ ...bucket, thresholds: bucket.thresholds.map(value => value / n), all: bucket.all / n, bookings: round(bucket.bookings / n) })),
+    surge: surge.map(bucket => ({ ...bucket, thresholds: bucket.thresholds.map(value => value / n), all: bucket.all / n, bookings: usesDepartures ? null : round(bucket.bookings / n) })),
     executive: { expected: round(mean(week)), p90: round(quantile(week, 0.9)),
       committed: round(committed.results.filter((_, i) => calendar.days[i].start < weekEnd).reduce((sum, day) => sum + day.fixed + day.conditional, 0) / 60),
       idle: unbookedIdle.length, airportHours: round(weekTravel / n / 60), departureVolume: round(departureVolume / n),
       busiest: daily.reduce((a, b) => !a || b.expected > a.expected ? b : a, null)?.date,
       riskiest: daily.reduce((a, b) => !a || Math.max(b.over, b.conflict) > Math.max(a.over, a.conflict) ? b : a, null)?.date,
       violations: daily.filter(day => day.over >= 0.5).length, conflicts: daily.filter(day => day.conflict >= 0.5).length },
-    coverage: { adequate, exposureKnown, eligible: eligible.length, predictionIdle: predictionIdle.length,
+    coverage: { adequate, demandModel, departureSamples, exposureKnown, eligible: eligible.length, predictionIdle: predictionIdle.length,
       sample: history.lead.count, cancellation,
       missingLocations: plan.filter(event => event.at < end && !event.outstanding && !event.location).length,
       unlinked: pending.filter(trip => !trip.vehicle_id && trip.start < end).length,
@@ -580,8 +589,8 @@ function historyAnalysis({ trips, vehicles, now, period, config, learned }) {
   const start = period === "all" ? observedStart : DateTime.max(observedStart, today.minus({ days: Number(period) }));
   const days = new Map();
   for (let date = start; date < today; date = date.plus({ days: 1 })) {
-    days.set(date.toISODate(), { weekday: date.weekday, start: date.toMillis(), bookings: [], departures: 0, returns: 0,
-      airport: 0, total: 0, hours: Array(24).fill(0), events: Array(24).fill(0), exposure: 0,
+    days.set(date.toISODate(), { weekday: date.weekday, start: date.toMillis(), bookings: [], launches: [], departures: 0, returns: 0,
+      airport: 0, total: 0, hours: Array(24).fill(0), events: Array(24).fill(0), exposure: 0, launchExposure: 0,
       capacity: (config.overrides[date.toISODate()] || config.weekdays[date.weekday - 1]).capacity });
   }
   const bookingHours = Array(24).fill(0), startHours = Array(24).fill(0), returnHours = Array(24).fill(0);
@@ -622,6 +631,8 @@ function historyAnalysis({ trips, vehicles, now, period, config, learned }) {
       day.events[date.hour]++;
       if (phase === "departure") {
         day.departures++; startHours[date.hour]++; if (actual) actualStarts++;
+        const finish = trip.actualEnd || trip.end;
+        if (finish > time && finish < today.toMillis()) day.launches.push(trip);
         duration.push((trip.end - trip.start) / HOUR);
         if (event.airport) airportDepartures++;
       } else {
@@ -647,6 +658,8 @@ function historyAnalysis({ trips, vehicles, now, period, config, learned }) {
     for (const day of days.values()) {
       if (day.start + 12 * HOUR < acquired || (Number.isFinite(retired) && day.start + 12 * HOUR >= retired)) continue;
       if (!list.some(trip => trip.start <= day.start + 12 * HOUR && trip.end > day.start + 12 * HOUR)) day.exposure++;
+      if (!list.some(trip => (trip.actualStart || trip.start) <= day.start &&
+        (trip.actualEnd || trip.end) >= day.start + 24 * HOUR)) day.launchExposure++;
     }
   }
   const all = [...days.values()];
