@@ -11,6 +11,32 @@ const answerResponse = text => ({ ok: true, json: async () => ({ output: [
   { type: 'message', content: [{ type: 'output_text', text }] },
 ] }) });
 
+test('Juneau Turo mileage accepts open dates and reports the coverage of completed trip odometers', async () => {
+  const args = { vehicle_name: 'Juneau', start_date: null, end_date: null };
+  const execute = createDataTools({ pool: { connect: async () => ({
+    query: async (sql, values) => {
+      if (!sql.includes('guest_mileage')) return { rows: [] };
+      assert.deepEqual(values, ['Juneau', null, null]);
+      assert.match(sql, /SUM\(t.ending_odometer - t.starting_odometer\) FILTER \(WHERE measured\)/);
+      return { rows: [{ match_count: 1, vehicle: { nickname: 'Juneau' }, guest_trip_miles: '279',
+        guest_trip_count: 3, guest_measured_count: 2 }] };
+    }, release() {},
+  }) } });
+  let calls = 0;
+  const answer = createQuestionAnswerer({ apiKey: () => 'test', execute, fetchImpl: async (_url, options) => {
+    if (++calls === 1) {
+      assert.equal(JSON.parse(options.body).tool_choice.name, 'vehicle_mileage');
+      return toolResponse('vehicle_mileage', args);
+    }
+    return answerResponse('279 logged trip miles across two of three trips. [S1]');
+  } });
+  const result = await answer({ question: 'how many miles has juneau accumulated on turo?' });
+  assert.equal(result.sources[0].data.guest_trip_miles_from_completed_odometers, 279);
+  assert.equal(result.sources[0].data.completed_guest_trips_with_valid_odometers, 2);
+  assert.equal(result.sources[0].data.completed_guest_trips, 3);
+  assert.throws(() => validateArgs('vehicle_mileage', { ...args, end_date: 'yesterday' }));
+});
+
 test('trip search checks internal and reservation IDs, returns actual and scheduled times separately', async () => {
   let released = false;
   const queries = [];
@@ -97,10 +123,10 @@ test('lookup limit reserves a final answer using evidence already retrieved', as
     fetchImpl: async (_url, options) => {
       const payload = JSON.parse(options.body);
       if (payload.tool_choice === 'none') return answerResponse('I found the trip but could not verify the return time. [S1]');
-      return toolResponse('search_trips', filters);
+      return toolResponse('search_trips', { ...filters, offset: executions * 50 });
     } });
   const result = await answer({ question: 'trip 62331575' });
-  assert.equal(executions, 6);
-  assert.equal(result.sources.length, 6);
+  assert.equal(executions, 10);
+  assert.equal(result.sources.length, 10);
   assert.match(result.answer, /found the trip/);
 });

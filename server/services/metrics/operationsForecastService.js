@@ -1,6 +1,7 @@
 const { Worker, isMainThread, parentPort, workerData } = require("node:worker_threads");
 const { createHash } = require("node:crypto");
 const { DateTime } = require("luxon");
+const { isNonOwnedVehicle } = require("../vehicles/nonOwnedVehicles");
 const { runForecast, normalizeConfig, defaults, ACTIVITIES, HORIZONS, PERIODS, ZONE, bounds } = require("./operationsForecastEngine");
 
 if (!isMainThread) {
@@ -13,9 +14,11 @@ if (!isMainThread) {
 
 const SETTINGS_KEY = "metrics.operationsForecast.config";
 const CACHE_AGE = 30 * 60000;
-const VERSION = 1;
+const VERSION = 2;
 let schema;
 const running = new Map();
+const refreshFailures = new Map();
+const sourceVersions = new WeakMap();
 
 function ensureSchema(db) {
   if (!schema) {
@@ -69,7 +72,9 @@ async function saveSettings(db, input) {
 async function inputs(db, now) {
   const [vehicleResult, tripResult, laborResult, config] = await Promise.all([
     db.query(`
-      SELECT v.id::text, COALESCE(v.nickname, v.turo_vehicle_name, v.make || ' ' || v.model, v.id::text) AS name,
+      SELECT v.id::text, v.nickname, v.turo_vehicle_name,
+        ARRAY(SELECT va.alias FROM vehicle_aliases va WHERE va.vehicle_id = v.id AND va.active) AS aliases,
+        COALESCE(v.nickname, v.turo_vehicle_name, v.make || ' ' || v.model, v.id::text) AS name,
         v.onboarding_date, v.retired_at,
         v.is_active AND v.trip_eligible AND v.turo_vehicle_id IS NOT NULL
           AND (v.retired_at IS NULL OR v.retired_at > (NOW() AT TIME ZONE 'America/Chicago')::date) AS eligible,
@@ -82,7 +87,11 @@ async function inputs(db, now) {
       FROM vehicles v
       LEFT JOIN LATERAL (
         SELECT bool_or(mt.blocks_rental) AS blocked,
-          bool_or(mt.task_type = 'cleaning' OR r.rule_code = 'cleaning') AS cleaning,
+          bool_or((mt.task_type IN ('cleaning','vehicle_prep') OR r.rule_code = 'cleaning') AND NOT EXISTS (
+            SELECT 1 FROM maintenance_events me LEFT JOIN maintenance_rules er ON er.id = me.rule_id
+            WHERE me.vehicle_vin = mt.vehicle_vin AND COALESCE(er.rule_code, me.event_type) = 'cleaning'
+              AND me.result IN ('pass','performed') AND me.performed_at AT TIME ZONE 'UTC' >= mt.created_at
+          )) AS cleaning,
           bool_or(mt.task_type IN ('refuel','refueling','fuel')) AS fuel,
           bool_or(mt.task_type IN ('post_trip_condition_review','battery_voltage_inspection')) AS inspection
         FROM maintenance_tasks mt LEFT JOIN maintenance_rules r ON r.id = mt.rule_id
@@ -91,7 +100,7 @@ async function inputs(db, now) {
     `),
     db.query(`
       WITH booking AS (
-        SELECT DISTINCT ON (reservation_id) reservation_id, message_timestamp AS booked_at, trip_end
+        SELECT DISTINCT ON (reservation_id) reservation_id, message_timestamp AS booked_at, trip_start, trip_end
         FROM messages WHERE message_type = 'trip_booked' AND reservation_id IS NOT NULL
           AND message_timestamp IS NOT NULL ORDER BY reservation_id, message_timestamp, id
       ), changes AS (
@@ -103,16 +112,38 @@ async function inputs(db, now) {
       )
       SELECT t.id, v.id::text AS vehicle_id, COALESCE(v.nickname, t.vehicle_name) AS vehicle_name,
         t.trip_start, t.trip_end, t.returned_at, t.status, t.workflow_stage, t.closed_out, t.canceled_at,
-        t.pickup_location, t.return_location, booking.booked_at, changes.changed,
+        COALESCE(NULLIF(TRIM(t.pickup_location),''), locations.pickup_location) AS pickup_location,
+        COALESCE(NULLIF(TRIM(t.return_location),''), locations.return_location) AS return_location,
+        booking.booked_at, booking.trip_start AS original_start, booking.trip_end AS original_end, changes.changed,
         changes.max_end > booking.trip_end AS extended, starts.started_at
       FROM trips t
       LEFT JOIN LATERAL (
-        SELECT id, nickname FROM vehicles WHERE turo_vehicle_id = t.turo_vehicle_id
+        SELECT id, nickname
+        FROM (
+          SELECT candidate.id, candidate.nickname, candidate.is_active, count(*) OVER () AS candidates
+          FROM vehicles candidate
+          WHERE candidate.turo_vehicle_id = t.turo_vehicle_id
+            OR (t.turo_vehicle_id IS NULL AND (
+              LOWER(TRIM(candidate.nickname)) = LOWER(TRIM(t.vehicle_name))
+              OR LOWER(TRIM(candidate.turo_vehicle_name)) = LOWER(TRIM(t.vehicle_name))
+              OR EXISTS (
+                SELECT 1 FROM vehicle_aliases va WHERE va.vehicle_id = candidate.id AND va.active
+                  AND LOWER(TRIM(va.alias)) = LOWER(TRIM(t.vehicle_name))
+              )
+            ))
+        ) matching
+        WHERE t.turo_vehicle_id IS NOT NULL OR candidates = 1
         ORDER BY is_active DESC, id LIMIT 1
       ) v ON true
       LEFT JOIN booking ON booking.reservation_id = t.reservation_id
       LEFT JOIN changes ON changes.reservation_id = t.reservation_id
       LEFT JOIN starts ON starts.trip_id = t.id
+      LEFT JOIN LATERAL (
+        SELECT NULLIF(TRIM(m.pickup_location),'') AS pickup_location, NULLIF(TRIM(m.return_location),'') AS return_location
+        FROM messages m WHERE m.reservation_id = t.reservation_id AND m.message_type IN ('trip_booked','trip_changed')
+          AND (NULLIF(TRIM(m.pickup_location),'') IS NOT NULL OR NULLIF(TRIM(m.return_location),'') IS NOT NULL)
+        ORDER BY m.message_timestamp DESC NULLS LAST, m.id DESC LIMIT 1
+      ) locations ON true
       WHERE t.deleted_at IS NULL AND t.trip_start IS NOT NULL AND t.trip_end > t.trip_start
       ORDER BY t.trip_start, t.id
     `),
@@ -120,21 +151,37 @@ async function inputs(db, now) {
       FROM operations_labor_entries ORDER BY worked_at DESC, id DESC`),
     settings(db),
   ]);
-  return { now, vehicles: vehicleResult.rows, trips: tripResult.rows, actuals: laborResult.rows, config };
+  return { now, vehicles: vehicleResult.rows.filter(vehicle => !isNonOwnedVehicle(vehicle)),
+    trips: tripResult.rows, actuals: laborResult.rows, config };
 }
 
-async function sourceVersion(db) {
+async function readSourceVersion(db) {
   const { rows } = await db.query(`
-    SELECT (SELECT max(updated_at) FROM trips) AS trips,
-      (SELECT count(*) FROM trips WHERE deleted_at IS NULL) AS trip_count,
-      (SELECT max(updated_at) FROM vehicles) AS vehicles,
-      (SELECT max(updated_at) FROM maintenance_tasks) AS tasks,
+    SELECT (SELECT md5(string_agg(jsonb_build_array(id, turo_vehicle_id, vehicle_name, trip_start, trip_end,
+        returned_at, workflow_stage, status, closed_out, canceled_at, pickup_location, return_location)::text, ',' ORDER BY id))
+        FROM trips WHERE deleted_at IS NULL) AS trips,
+      (SELECT md5(string_agg(jsonb_build_array(id, turo_vehicle_id, nickname, turo_vehicle_name, is_active,
+        in_service, trip_eligible, onboarding_date, retired_at)::text, ',' ORDER BY id)) FROM vehicles) AS vehicles,
+      (SELECT md5(string_agg(jsonb_build_array(id, vehicle_vin, blocks_rental, task_type, rule_id)::text, ',' ORDER BY id))
+        FROM maintenance_tasks WHERE status IN ('open','scheduled','in_progress','deferred')) AS tasks,
       (SELECT max(updated_at) FROM maintenance_events) AS services,
+      (SELECT max(updated_at) FROM vehicle_aliases) AS vehicle_aliases,
       (SELECT max(id) FROM messages WHERE message_type IN ('trip_booked','trip_changed','trip_canceled')) AS messages,
       (SELECT max(created_at) FROM operations_labor_entries) AS labor,
       (SELECT updated_at FROM app_settings WHERE key = $1) AS config
   `, [SETTINGS_KEY]);
   return createHash("sha256").update(JSON.stringify([VERSION, rows[0]])).digest("hex");
+}
+
+function sourceVersion(db, refresh) {
+  const current = sourceVersions.get(db);
+  if (!refresh && current && Date.now() < current.expires) return current.read;
+  const entry = { expires: Date.now() + 20000, read: readSourceVersion(db) };
+  sourceVersions.set(db, entry);
+  void entry.read.catch(() => {
+    if (sourceVersions.get(db) === entry) sourceVersions.delete(db);
+  });
+  return entry.read;
 }
 
 function calculate(input, options) {
@@ -164,13 +211,16 @@ async function getForecast(db, request, { refresh = false } = {}) {
   const options = validateRequest(request);
   await ensureSchema(db);
   const now = Date.now();
-  const version = await sourceVersion(db);
+  const version = await sourceVersion(db, refresh);
   const { rows } = await db.query(`SELECT id, forecast, briefing, calculated_at, source_version FROM operations_forecast_snapshots
     WHERE horizon = $1 AND history_period = $2 ORDER BY calculated_at DESC LIMIT 1`, [options.horizon, options.period]);
   const saved = rows[0];
   const stale = !saved || saved.source_version !== version || now - new Date(saved.calculated_at).getTime() >= CACHE_AGE;
   if (saved && !refresh && !stale) return { id: saved.id, forecast: saved.forecast, briefing: saved.briefing, stale: false };
   const key = reportKey(options);
+  if (saved && !refresh && now - (refreshFailures.get(key) || 0) < 60000) {
+    return { id: saved.id, forecast: saved.forecast, briefing: saved.briefing, stale: true };
+  }
   if (!running.has(key)) {
     if (running.size >= 2) {
       if (saved && !refresh) return { id: saved.id, forecast: saved.forecast, briefing: saved.briefing, stale: true };
@@ -184,8 +234,12 @@ async function getForecast(db, request, { refresh = false } = {}) {
         VALUES ($1,$2,$3,$4,$5::jsonb) ON CONFLICT (horizon, history_period, source_version, calculated_at)
         DO UPDATE SET forecast = EXCLUDED.forecast RETURNING id
       `, [options.horizon, options.period, version, forecast.generatedAt, JSON.stringify(forecast)]);
+      refreshFailures.delete(key);
       return { id: inserted[0].id, forecast, stale: false };
-    })().finally(() => running.delete(key));
+    })().catch(error => {
+      refreshFailures.set(key, Date.now());
+      throw error;
+    }).finally(() => running.delete(key));
     running.set(key, work);
   }
   const work = running.get(key);

@@ -99,7 +99,7 @@ function normalizeConfig(value = {}) {
 
 const local = ms => DateTime.fromMillis(ms, { zone: ZONE });
 const timestamp = value => value ? new Date(value).getTime() : NaN;
-const airport = location => /\b(?:airport|aus|bergstrom)\b/i.test(location || "");
+const airport = location => /\b(?:airport|aus|abia|bergstrom|bergström)\b|parking spot\s*-?\s*west|1600\s+(?:e\.?|east)\s+(?:hwy|highway)\s*71/i.test(location || "");
 const round = value => Math.round(value * 100) / 100;
 const mean = values => values.reduce((sum, value) => sum + value, 0) / (values.length || 1);
 function quantile(values, probability) {
@@ -164,6 +164,8 @@ function normalizeTrips(rows) {
   return rows.map(row => ({
     ...row, start: timestamp(row.trip_start), end: timestamp(row.trip_end),
     actualStart: timestamp(row.started_at), actualEnd: timestamp(row.returned_at), booked: timestamp(row.booked_at),
+    requestedStart: timestamp(row.original_start) || timestamp(row.trip_start),
+    requestedEnd: timestamp(row.original_end) || timestamp(row.trip_end),
     canceled: row.canceled_at != null || /cancel/.test(row.workflow_stage || "") || /cancel/.test(row.status || ""),
     departureAirport: airport(row.pickup_location), returnAirport: airport(row.return_location),
   }));
@@ -313,8 +315,9 @@ function runForecast(input, options = {}) {
     trip.workflow_stage === "in_progress" && trip.end <= now && !Number.isFinite(trip.actualEnd)).map(trip => trip.vehicle_id));
   const eligible = vehicles.filter(vehicle => vehicle.eligible && !vehicle.blocked && !overdue.has(vehicle.id) && !snoozed.has(vehicle.id) &&
     scenarioConfig.listingRules[vehicle.id]?.confirmed && !scenarioConfig.listingRules[vehicle.id].snoozed);
+  const returnedStages = new Set(["check_in", "turnaround", "awaiting_expenses", "complete"]);
   const pending = trips.filter(trip => !trip.canceled && trip.end > now &&
-    !Number.isFinite(trip.actualEnd) && !trip.closed_out);
+    !Number.isFinite(trip.actualEnd) && !trip.closed_out && !returnedStages.has(trip.workflow_stage));
   const intervals = new Map(vehicles.map(vehicle => {
     const reservations = pending.filter(trip => trip.vehicle_id === vehicle.id).map(trip => [trip.start, trip.end]);
     const last = trips.filter(trip => trip.vehicle_id === vehicle.id && !trip.canceled && (trip.actualEnd || trip.end) <= now)
@@ -322,7 +325,10 @@ function runForecast(input, options = {}) {
     if (last) reservations.push([last, last]);
     return [vehicle.id, reservations];
   }));
-  const idleVehicles = eligible.filter(vehicle => !(intervals.get(vehicle.id) || []).some(([a, b]) => a <= now && b > now));
+  const predictionIdle = eligible.filter(vehicle => !(intervals.get(vehicle.id) || []).some(([a, b]) => a <= now && b > now));
+  // This inventory count is independent of permission to predict a new booking.
+  const unbookedIdle = vehicles.filter(vehicle => vehicle.eligible && !overdue.has(vehicle.id) &&
+    !pending.some(trip => trip.vehicle_id === vehicle.id));
   const end = bounds(now, horizon);
   const weekEnd = bounds(now, "7d");
   const simulationEnd = Math.max(end, weekEnd, now + 168 * HOUR);
@@ -413,8 +419,8 @@ function runForecast(input, options = {}) {
         for (let booking = 0; booking < count; booking++) {
           const draw = sample.bookings[Math.floor(random() * sample.bookings.length)];
           const created = day.start + Math.floor((draw.booked - sample.start) / SLOT) * SLOT;
-          const start = created + Math.ceil((draw.start - draw.booked) / SLOT) * SLOT;
-          const finish = start + Math.ceil((draw.end - draw.start) / SLOT) * SLOT;
+          const start = created + Math.ceil((draw.requestedStart - draw.booked) / SLOT) * SLOT;
+          const finish = start + Math.ceil((draw.requestedEnd - draw.requestedStart) / SLOT) * SLOT;
           if (created < now || created >= simulationEnd) continue;
           const compatible = eligible.filter(vehicle => {
             const rule = scenarioConfig.listingRules[vehicle.id];
@@ -490,7 +496,7 @@ function runForecast(input, options = {}) {
       const departures = additions.filter(item => item.start < limit);
       bucket.bookings += additions.filter(item => item.created < limit).length;
       bucket.thresholds = bucket.thresholds.map((value, index) => value + Number(departures.length > index));
-      bucket.all += Number(idleVehicles.length > 0 && idleVehicles.every(vehicle => departures.some(item => item.vehicle.id === vehicle.id)));
+      bucket.all += Number(predictionIdle.length > 0 && predictionIdle.every(vehicle => departures.some(item => item.vehicle.id === vehicle.id)));
     });
   }
   const n = scenarioConfig.iterations;
@@ -543,11 +549,15 @@ function runForecast(input, options = {}) {
     surge: surge.map(bucket => ({ ...bucket, thresholds: bucket.thresholds.map(value => value / n), all: bucket.all / n, bookings: round(bucket.bookings / n) })),
     executive: { expected: round(mean(week)), p90: round(quantile(week, 0.9)),
       committed: round(committed.results.filter((_, i) => calendar.days[i].start < weekEnd).reduce((sum, day) => sum + day.fixed + day.conditional, 0) / 60),
-      idle: idleVehicles.length, airportHours: round(weekTravel / n / 60), departureVolume: round(departureVolume / n),
+      idle: unbookedIdle.length, airportHours: round(weekTravel / n / 60), departureVolume: round(departureVolume / n),
       busiest: daily.reduce((a, b) => !a || b.expected > a.expected ? b : a, null)?.date,
       riskiest: daily.reduce((a, b) => !a || Math.max(b.over, b.conflict) > Math.max(a.over, a.conflict) ? b : a, null)?.date,
       violations: daily.filter(day => day.over >= 0.5).length, conflicts: daily.filter(day => day.conflict >= 0.5).length },
-    coverage: { adequate, exposureKnown, eligible: eligible.length, sample: history.lead.count, cancellation, predictionAvailable: adequate && eligible.length > 0 },
+    coverage: { adequate, exposureKnown, eligible: eligible.length, predictionIdle: predictionIdle.length,
+      sample: history.lead.count, cancellation,
+      missingLocations: plan.filter(event => event.at < end && !event.outstanding && !event.location).length,
+      unlinked: pending.filter(trip => !trip.vehicle_id && trip.start < end).length,
+      predictionAvailable: adequate && eligible.length > 0 },
   };
 }
 
@@ -589,8 +599,8 @@ function historyAnalysis({ trips, vehicles, now, period, config, learned }) {
       if (trip.canceled) cancellations++;
       if (trip.changed) changes++;
       if (trip.extended) extensions++;
-      if (!trip.canceled && trip.start >= trip.booked) {
-        lead.push((trip.start - trip.booked) / HOUR);
+      if (!trip.canceled && trip.requestedStart >= trip.booked && trip.requestedEnd > trip.requestedStart) {
+        lead.push((trip.requestedStart - trip.booked) / HOUR);
         bookedDay.bookings.push(trip);
       }
     }

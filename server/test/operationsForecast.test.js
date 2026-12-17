@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const test = require("node:test");
 const { DateTime } = require("luxon");
 const { runForecast, defaults, quantile, bounds, normalizeConfig } = require("../services/metrics/operationsForecastEngine");
-const { briefing, compareScenario } = require("../services/metrics/operationsForecastService");
+const { briefing, compareScenario, getForecast } = require("../services/metrics/operationsForecastService");
 
 const ZONE = "America/Chicago";
 const local = value => DateTime.fromISO(value, { zone: ZONE });
@@ -101,6 +101,31 @@ test("airport travel is scheduled, overlaps create conflicts, and canceled reser
   assert.equal(result.daily[0].departures, 2);
 });
 
+test("a late ABIA pickup puts round-trip drive time on the pickup day", () => {
+  const pickup = trip(9, local("2026-12-16T23:00").toISO(), local("2026-12-20T11:00").toISO(),
+    { pickup_location: "ABIA" });
+  const result = run({ now: local("2026-12-16T19:00").toMillis(), trips: [pickup],
+    config: { ...config, weekdays: defaults.weekdays } }, { horizon: "today" });
+  const delivery = result.timeline.find(item => item.activity === "Airport delivery travel");
+  assert.equal(delivery.minutes, 75);
+  assert.equal(delivery.earliest, local("2026-12-16T21:45").toMillis());
+  assert.equal(delivery.deadline, local("2026-12-16T23:00").toMillis());
+  assert.equal(delivery.conflict, true);
+  assert.equal(result.daily[0].travel, 1.25);
+});
+
+test("idle inventory counts vehicles awaiting tolls independently of prediction eligibility", () => {
+  const returned = trip(9, local("2026-12-15T10:00").toISO(), local("2026-12-16T12:00").toISO(),
+    { workflow_stage: "awaiting_expenses" });
+  const result = run({ trips: [returned, { ...future, id: 2, vehicle_id: "3" }],
+    config: { ...config, listingRules: {} },
+    vehicles: [vehicle, { ...vehicle, id: "2", blocked: true }, { ...vehicle, id: "3" }, { ...vehicle, id: "4", eligible: false }] });
+  assert.equal(result.executive.idle, 2);
+  assert.equal(result.coverage.predictionIdle, 0);
+  assert.equal(result.daily[0].departures, 1);
+  assert.equal(result.daily[0].returns, 0);
+});
+
 test("Central calendar accounts for DST and allocates flexible work in overnight windows", () => {
   for (const [date, length] of [["2026-03-08", 23], ["2026-11-01", 25]]) {
     const start = local(`${date}T00:00`).toMillis();
@@ -141,4 +166,32 @@ test("AI provider failure leaves the stored statistical forecast untouched", asy
     if (original === undefined) delete process.env.OPENAI_API_KEY;
     else process.env.OPENAI_API_KEY = original;
   }
+});
+
+test("a forecast worker saves a version and reuses it while its inputs are current", async () => {
+  let saved;
+  let inserts = 0;
+  const db = { query: async (sql, args) => {
+    if (sql.includes("CREATE TABLE")) return { rows: [] };
+    if (sql.includes("AS trip_count")) {
+      assert.fail("The version query should use forecast-related inputs");
+    }
+    if (sql.includes("AS tasks") && sql.includes("md5(")) return { rows: [{ trips: 'unchanged' }] };
+    if (sql.includes("FROM operations_forecast_snapshots")) return { rows: saved ? [saved] : [] };
+    if (sql.includes("INSERT INTO operations_forecast_snapshots")) {
+      inserts++;
+      saved = { id: "1", source_version: args[2], calculated_at: args[3], forecast: JSON.parse(args[4]) };
+      return { rows: [{ id: saved.id }] };
+    }
+    if (sql.includes("SELECT value FROM app_settings")) return { rows: [{ value: config }] };
+    if (sql.includes("FROM vehicles v")) return { rows: [vehicle] };
+    if (sql.includes("FROM trips t") || sql.includes("FROM operations_labor_entries")) return { rows: [] };
+    assert.fail(`Unexpected query: ${sql}`);
+  } };
+  const first = await getForecast(db, { horizon: "14d", period: "90" });
+  assert.equal(first.forecast.daily.length, 14);
+  assert.equal(first.forecast.executive.idle, 1);
+  const second = await getForecast(db, { horizon: "14d", period: "90" });
+  assert.equal(second.id, first.id);
+  assert.equal(inserts, 1);
 });

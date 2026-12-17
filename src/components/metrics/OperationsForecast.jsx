@@ -396,7 +396,7 @@ export default function OperationsForecast({ onBack }) {
         <dl className="operations-kpis">
           {[["Expected labor · 7 days", hours(executive.expected)], ["Committed labor · 7 days", hours(executive.committed)],
             ["P90 labor · 7 days", hours(executive.p90)], ["Busiest day", displayDate(executive.busiest)],
-            ["Highest-risk day", displayDate(executive.riskiest)], ["Idle eligible vehicles", executive.idle],
+            ["Highest-risk day", displayDate(executive.riskiest)], ["Idle vehicles without upcoming bookings", executive.idle],
             ["Three or more extra departures · 48 h", percent(forecast.coverage.predictionAvailable ? surge48.thresholds[2] : null)],
             ["Airport travel · 7 days", hours(executive.airportHours)], ["Days likely over capacity", executive.violations]].map(([label, value]) =>
             <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
@@ -420,7 +420,7 @@ export default function OperationsForecast({ onBack }) {
           caption="Thresholds count additional departures"
           rows={forecast.surge.map(row => ({ key: row.hours, cells: [`${row.hours} h`, forecast.coverage.predictionAvailable ? number(row.bookings) : "—",
             ...row.thresholds.map(p => percent(forecast.coverage.predictionAvailable ? p : null)),
-            percent(forecast.coverage.predictionAvailable && executive.idle ? row.all : null)] }))} />
+            percent(forecast.coverage.predictionAvailable && forecast.coverage.predictionIdle ? row.all : null)] }))} />
         <Table headings={["Vehicle", "Readiness", "Idle h", "Next reservation", "Earliest eligible departure", "New booking", "Additional departure", "Incremental labor"]}
           rows={forecast.fleet.map(vehicle => ({ key: vehicle.id, cells: [vehicle.name, vehicle.readiness, number(vehicle.idleHours), time(vehicle.next),
             time(vehicle.earliest), percent(vehicle.booking), percent(vehicle.departure), hours(vehicle.labor)] }))} />
@@ -443,6 +443,10 @@ export default function OperationsForecast({ onBack }) {
           {" "}The engine uses observed booking times, lead times and trip lengths, and allocates them only to verified listings with space.</p>
         <p>{forecast.coverage.sample} dated noncanceled bookings. Observed return timestamps cover {forecast.history.actualReturns} historical return events.
           {" "}Scheduled times supply the remaining history. Work windows are evaluated in 15-minute slots for one operator.</p>
+        {(forecast.coverage.missingLocations > 0 || forecast.coverage.unlinked > 0) && <p>
+          {forecast.coverage.missingLocations} scheduled handoffs have unknown locations, so travel for those handoffs is unestimated.
+          {" "}{forecast.coverage.unlinked} reservations have no matching fleet vehicle.
+        </p>}
         <p>Historical labor is reconstructed. Idle exposure is a proxy based on dated ownership and known trips. Historical listing settings, downtime,
           and market seasonality are incomplete. Trip updates lack a complete as-of record, so accuracy is evaluated on saved forecasts going forward.</p>
         <Table headings={["Activity", "Configured min", "Measured avg", "Measured P50", "Measured P90", "Samples"]}

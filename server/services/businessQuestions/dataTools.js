@@ -98,7 +98,7 @@ function validateArgsInternal(name, args) {
       !(Number.isSafeInteger(args.vehicle_id) && args.vehicle_id > 0)) throw new Error('Invalid vehicle ID');
   if ('start_date' in args) {
     for (const field of ['start_date', 'end_date']) {
-      if (name === 'search_guest_messages' && args[field] === null) continue;
+      if (['search_guest_messages', 'vehicle_mileage'].includes(name) && args[field] === null) continue;
       if (typeof args[field] !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(args[field]) ||
           !DateTime.fromISO(args[field]).isValid) throw new Error('Invalid date range');
     }
@@ -260,15 +260,19 @@ function createDataTools({ pool, getMaintenanceSummary }) {
             ORDER BY observed_at ASC NULLS LAST, odometer_miles ASC LIMIT 1
           ),
           guest_mileage AS (
-            SELECT COALESCE(SUM(t.ending_odometer - t.starting_odometer), 0)::numeric AS miles
+            SELECT SUM(t.ending_odometer - t.starting_odometer) FILTER (WHERE measured)::numeric AS miles,
+              COUNT(*)::int AS trip_count, COUNT(*) FILTER (WHERE measured)::int AS measured_count
             FROM vehicle v JOIN trips t ON
               (v.turo_vehicle_id IS NOT NULL AND t.turo_vehicle_id = v.turo_vehicle_id)
-              OR (v.turo_vehicle_id IS NULL AND LOWER(TRIM(t.vehicle_name)) = LOWER(TRIM(v.nickname)))
+              OR (t.turo_vehicle_id IS NULL AND LOWER(TRIM(t.vehicle_name)) = LOWER(TRIM(v.nickname)))
+            CROSS JOIN LATERAL (SELECT t.starting_odometer > 0 AND t.ending_odometer >= t.starting_odometer AS measured) odometer
             WHERE t.deleted_at IS NULL AND t.canceled_at IS NULL
-              AND t.starting_odometer IS NOT NULL AND t.ending_odometer IS NOT NULL
-              AND t.ending_odometer > t.starting_odometer
-              AND ($2::date IS NULL OR t.trip_start::date >= $2::date)
-              AND ($3::date IS NULL OR t.trip_start::date <= $3::date)
+              AND LOWER(COALESCE(t.status, '')) NOT IN ('canceled', 'cancelled')
+              AND LOWER(COALESCE(t.workflow_stage, '')) <> 'canceled'
+              AND COALESCE(t.returned_at, t.trip_end) <= NOW()
+              AND (COALESCE($2::date, v.onboarding_date) IS NULL
+                OR (t.trip_start AT TIME ZONE 'America/Chicago')::date >= COALESCE($2::date, v.onboarding_date))
+              AND ($3::date IS NULL OR (t.trip_start AT TIME ZONE 'America/Chicago')::date <= $3::date)
           )
           SELECT (SELECT COUNT(*)::int FROM requested_vehicle) AS match_count,
             (SELECT jsonb_build_object(
@@ -278,26 +282,33 @@ function createDataTools({ pool, getMaintenanceSummary }) {
             ) FROM requested_vehicle v LIMIT 1) AS vehicle,
             (SELECT row_to_json(initial) FROM initial) AS initial,
             (SELECT row_to_json(latest_trip) FROM latest_trip) AS latest_trip,
-            (SELECT miles FROM guest_mileage) AS guest_trip_miles`,
+            (SELECT miles FROM guest_mileage) AS guest_trip_miles,
+            (SELECT trip_count FROM guest_mileage) AS guest_trip_count,
+            (SELECT measured_count FROM guest_mileage) AS guest_measured_count`,
         [args.vehicle_name?.trim() ?? null, args.start_date, args.end_date]);
         const row = result.rows[0];
-        const initial = row.initial;
-        const latest = row.latest_trip;
+        const matched = Number(row.match_count) === 1;
+        const initial = matched ? row.initial : null;
+        const latest = matched ? row.latest_trip : null;
         const initialMiles = initial?.odometer_miles == null ? null : Number(initial.odometer_miles);
         const latestMiles = latest?.ending_odometer == null ? null : Number(latest.ending_odometer);
         const calculated = initialMiles != null && latestMiles != null ? latestMiles - initialMiles : null;
         data = {
           match_count: row.match_count,
-          vehicle: row.vehicle,
-          period: { start_date: args.start_date || row.vehicle?.onboarding_date || null, end_date: args.end_date || null },
+          vehicle: matched ? row.vehicle : null,
+          period: { start_date: args.start_date || (matched && row.vehicle?.onboarding_date) || null, end_date: args.end_date || null },
           initial_reading: initial ? { odometer_miles: initialMiles, observed_at: initial.observed_at,
             source: initial.source, detail: initial.detail, measurement: 'miles' } : null,
           latest_completed_trip: latest ? { ...latest, ending_odometer_miles: latestMiles,
             measurement: 'miles' } : null,
           calculated_miles_since_onboarding: calculated,
-          guest_trip_miles_from_completed_odometers: Number(row.guest_trip_miles || 0),
-          estimated_operational_mileage: calculated == null ? null : Math.max(0, calculated - Number(row.guest_trip_miles || 0)),
-          basis: 'Initial reading is the earliest supported odometer/maintenance/trip-start observation in the period. Latest reading is the latest valid completed-trip end odometer. Guest and operational values are estimates because Denmark stores trip-specific odometers and a vehicle-wide cumulative reading is not a direct guest/operational split. This calculation does not include canceled trips.'
+          guest_trip_miles_from_completed_odometers: matched && row.guest_trip_miles != null ? Number(row.guest_trip_miles) : null,
+          completed_guest_trips: matched ? Number(row.guest_trip_count) : null,
+          completed_guest_trips_with_valid_odometers: matched ? Number(row.guest_measured_count) : null,
+          estimated_operational_mileage: calculated == null || row.guest_trip_miles == null ||
+            Number(row.guest_trip_count) !== Number(row.guest_measured_count)
+            ? null : Math.max(0, calculated - Number(row.guest_trip_miles)),
+          basis: 'Guest miles sum valid end-minus-start readings from ended, noncanceled Turo trips. Trips with missing or regressed readings are counted in coverage and omitted from miles. The vehicle-wide difference also includes driving between trips.'
         };
       } else if (name === 'search_guest_messages') {
         const result = await client.query(`WITH guest_text AS (
