@@ -8,6 +8,7 @@ const {
 } = require("../locations/locationSettings");
 const { transitionTripStage } = require("../trips/transitionTripStage");
 const { DateTime } = require("luxon");
+const { matchesAustinAirportReturnLot } = require("../../../shared/returnLocation.mjs");
 
 let ensureFleetAlertTablesPromise = null;
 let fleetAlertsInProgress = false;
@@ -224,8 +225,7 @@ function tripReturnLocationMatchesNamedLocation(tripReturnLocation, location) {
   if (!tripLocation || !location) return false;
 
   const name = normalizeLocationText(`${location.label || ''} ${location.id || ''}`);
-  const airportAlias = /park my share|parking spot west/.test(name) &&
-    /park my share|parking spot west|1600 (?:e|east) (?:hwy|highway) 71/.test(tripLocation);
+  const airportAlias = matchesAustinAirportReturnLot(tripReturnLocation, location);
   const homeAlias = /garlic creek|fletcher bend|fletcher bnd/.test(name) &&
     /fletcher (?:bend|bnd)/.test(tripLocation);
   if (airportAlias || homeAlias) return true;
@@ -264,7 +264,7 @@ function tripReturnLocationAllowsPrimaryParkingFallback(tripReturnLocation, loca
   // Do not infer a home return when Turo explicitly identifies an alternate
   // delivery/return class. Ordinary street-address text is allowed because
   // configured geofences currently retain only a friendly label and coords.
-  return !/(?:^| )(?:airport|terminal|hotel|delivery|delivered|station|garage)(?: |$)/.test(
+  return !/(?:^| )(?:airport|abia|aus|terminal|hotel|delivery|delivered|station|garage)(?: |$)/.test(
     tripLocation
   );
 }

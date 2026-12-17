@@ -15,6 +15,10 @@ test('trip and map resolve the same primary return site regardless of location o
   assert.equal(trip.label, 'Garlic Creek');
   assert.equal(map, trip);
   assert.equal(getConfiguredReturnLocation({ returnLocation: 'Airport terminal' }, locations), null);
+  const airport = 'Austin, TX, Austin-Bergstrom International Airport, Special airport requirements';
+  assert.equal(getConfiguredReturnLocation({ returnLocation: airport }, locations).label, 'Park My Share');
+  assert.equal(getConfiguredReturnLocation({ returnLocation: airport }, locations.slice(1)), null);
+  assert.equal(getConfiguredReturnLocation({ returnLocation: 'Austin-Bergstrom International Airport terminal' }, locations), null);
   assert.equal(getConfiguredReturnLocation({ returnLocation: 'Park My Share' }, locations).label, 'Park My Share');
   assert.equal(getConfiguredReturnLocation({ returnLocation: 'Parking Spot West' }, locations).label, 'Park My Share');
   assert.equal(getConfiguredReturnLocation({}, [{ ...locations[1], enabled: false }]), null);

@@ -89,6 +89,17 @@ test("strict return geofence does not substitute primary parking for another add
   assert.ok(getMatchedTripReturnGeoLocation(row, parking));
 });
 
+test("Belle's Austin-Bergstrom booking matches the airport lot only inside its geofence", () => {
+  const lot = { id: "park-my-share", label: "Park My Share", kind: "parking",
+    latitude: 30.22036, longitude: -97.67584, radiusMiles: 0.15 };
+  const fix = { return_location: "Austin, TX, Austin-Bergstrom International Airport, Special airport requirements",
+    latitude: 30.2203633, longitude: -97.6758383 };
+  const strict = { strictReturnLocation: true };
+  assert.equal(getMatchedTripReturnGeoLocation(fix, [lot], strict).location.id, lot.id);
+  assert.equal(getMatchedTripReturnGeoLocation({ ...fix, latitude: 30.327, longitude: -97.703 }, [lot], strict), null);
+  assert.equal(getMatchedTripReturnGeoLocation({ ...fix, return_location: "ABIA terminal" }, [lot], strict), null);
+});
+
 test("booking reconciliation clears the alarm after confirmation", async () => {
   const repository = fakeRepository(); const transport = fakeTransport();
   const alertService = createAlertService({ repository, transport });
