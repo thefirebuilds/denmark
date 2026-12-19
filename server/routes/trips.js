@@ -12,6 +12,8 @@ const pool = require("../db");
 const { pushPublicAvailabilitySnapshotSafe } = require("../services/pushPublicAvailability");
 const { ensureTollReconciliationSchema, manualTollTotalUpdate } = require("../services/tollInvoiceTotals");
 const { refreshTripVehicleOdometer } = require("../services/vehicles/odometerRollupService");
+const { mapCheckInNotice } = require("../services/trips/checkInNotice");
+const { getEnabledLocations } = require("../services/locations/locationSettings");
 const { evaluateCloseoutCompleteness } = require("../services/trips/closeoutState");
 const { attachTollSettlement, assertTollsSettled } = require('../services/tolls/settlementWindow');
 const {
@@ -246,16 +248,6 @@ function attachMaintenanceToPrepNotices(prepNotices, maintenanceNotices) {
       maintenance_tasks: maintenance.maintenance_tasks,
     };
   });
-}
-
-function isRedundantPrepNotice(row) {
-  const type = row?.message_type || row?.type;
-  const subject = String(row?.subject || "");
-
-  return (
-    type === "trip_booked" ||
-    (type === "turo_notification" && /upcoming trip/i.test(subject))
-  );
 }
 
 function isUncorrelatedUnreadMessage(item) {
@@ -1570,7 +1562,7 @@ router.get("/:id/messages", async (req, res) => {
     const query = `
       SELECT
         m.id,
-        m.trip_id,
+        t.id AS trip_id,
         m.reservation_id,
         m.message_id,
         m.subject,
@@ -1597,11 +1589,10 @@ router.get("/:id/messages", async (req, res) => {
         t.trip_end AS trip_record_end,
         t.amount AS trip_record_amount,
         t.reservation_id AS trip_record_reservation_id
-      FROM messages m
-      LEFT JOIN trips t
-        ON t.id = m.trip_id
-      WHERE m.trip_id = $1
-        AND (COALESCE(m.message_type, '') <> 'guest_message' OR m.status = 'unread')
+      FROM trips t
+      JOIN messages m ON m.trip_id = t.id
+        OR (m.trip_id IS NULL AND m.reservation_id = t.reservation_id)
+      WHERE t.id = $1
       ORDER BY
         CASE
           WHEN m.status = 'unread'
@@ -1916,11 +1907,22 @@ router.get("/:id/messages", async (req, res) => {
       }
     }
 
-    const [maintenanceRows, handoffRows, inspectionExportRows] = await Promise.all([
+    const [maintenanceRows, handoffRows, inspectionExportRows, checkInRows] = await Promise.all([
       runOptionalTripMessageQuery("maintenance notices", maintenanceQuery),
       runOptionalTripMessageQuery("handoff notices", handoffQuery),
       runOptionalTripMessageQuery("inspection export notices", inspectionExportQuery),
+      runOptionalTripMessageQuery("check-in notice", `
+        SELECT t.id, t.reservation_id, t.guest_name, t.vehicle_name, t.trip_end, t.workflow_stage,
+          t.stage_updated_at, t.status, t.closed_out, t.deleted_at, t.starting_odometer, t.ending_odometer,
+          t.pickup_location, t.return_location, t.return_detected_location, t.returned_at,
+          (SELECT v.nickname FROM vehicles v WHERE v.turo_vehicle_id = t.turo_vehicle_id ORDER BY v.id LIMIT 1) AS vehicle_nickname
+        FROM trips t
+        WHERE t.id = $1 AND t.workflow_stage = 'check_in' AND t.deleted_at IS NULL
+          AND COALESCE(t.closed_out, false) = false AND COALESCE(t.status, '') <> 'canceled'
+      `),
     ]);
+    const checkInLocations = checkInRows.length ? await getEnabledLocations().catch(() => []) : [];
+    const checkInNotices = checkInRows.map(row => mapCheckInNotice(row, new Date(), checkInLocations)).filter(Boolean);
 
     const maintenanceNotices = maintenanceRows.map((row) => {
       const now = Date.now();
@@ -1984,16 +1986,15 @@ router.get("/:id/messages", async (req, res) => {
       maintenanceNotices
     );
     const visibleMaintenanceNotices = hasPrepTask ? [] : maintenanceNotices;
-    const visibleRows = hasPrepTask
-      ? rows.filter((row) => !isRedundantPrepNotice(row))
-      : rows;
     const combined = [
+      ...checkInNotices,
       ...attachedHandoffNotices,
       ...attachedInspectionExportNotices,
-      ...visibleRows,
+      ...rows,
       ...visibleMaintenanceNotices,
     ].sort((a, b) => {
       const rank = (item) => {
+        if (item.type === "check_in_required") return -2;
         if (item.message_type === "handoff_ready_required") return -1;
         if (isUncorrelatedUnreadMessage(item)) return -1;
         if (

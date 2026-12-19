@@ -1989,11 +1989,11 @@ function QuickCheckIn({ message, onSaved }) {
       <label className="message-checkout__field">
         Checkout odometer (mi)
         <input name="miles" type="number" inputMode="numeric" required step="1"
-          min={Math.max(1, Number(message.starting_odometer) || 1)} max="2147483647"
+          min="1" max="2147483647"
           defaultValue={message.ending_odometer ?? ""} disabled={Boolean(saving)}
           onChange={() => { setNotice(""); setError(""); }} />
         {message.starting_odometer != null && (
-          <small>Start: {Number(message.starting_odometer).toLocaleString("en-US")} mi</small>
+          <small>Recorded pickup: {Number(message.starting_odometer).toLocaleString("en-US")} mi</small>
         )}
       </label>
       <div className="message-actions">
@@ -2015,6 +2015,7 @@ export default function MessagesPanel({
   messageMode = "live",
   onClearSelectedTrip,
   onSelectTrip,
+  onTripUpdated,
   onEditTrip,
   onOpenMaintenanceVehicle,
   onOpenBankingReconciliation,
@@ -2250,6 +2251,10 @@ async function handleMarkAsRead(messageId) {
   const previousMessages = messages;
   const previousNewMessageIds = newMessageIds;
   const previousUnreadCount = unreadCount;
+  const retainHistory = messageMode === "trip" && Boolean(selectedTrip?.id);
+  const applyRead = (items, matches) => retainHistory
+    ? items.map(item => matches(item) ? { ...item, status: "read" } : item)
+    : items.filter(item => !matches(item));
 
   try {
     invalidateLiveQueueCache();
@@ -2260,8 +2265,8 @@ async function handleMarkAsRead(messageId) {
       ...(Array.isArray(message?.message_ids) ? message.message_ids : []),
       ...ids,
     ]);
-    messagesRef.current = messagesRef.current.filter((msg) => msg.id !== queueItemId);
-    setMessages((prev) => prev.filter((msg) => msg.id !== queueItemId));
+    messagesRef.current = applyRead(messagesRef.current, msg => msg.id === queueItemId);
+    setMessages((prev) => applyRead(prev, msg => msg.id === queueItemId));
     setNewMessageIds((prev) => prev.filter((id) => id !== queueItemId));
     seenIdsRef.current.delete(queueItemId);
     knownQueueItemIdsRef.current.delete(String(queueItemId));
@@ -2312,12 +2317,8 @@ async function handleMarkAsRead(messageId) {
     resolvedIds.add(String(queueItemId));
     rememberResolvedMessages(resolvedIds);
 
-    setMessages((prev) =>
-      prev.filter((msg) => !resolvedIds.has(String(msg.id)))
-    );
-    messagesRef.current = messagesRef.current.filter(
-      (msg) => !resolvedIds.has(String(msg.id))
-    );
+    setMessages((prev) => applyRead(prev, msg => resolvedIds.has(String(msg.id))));
+    messagesRef.current = applyRead(messagesRef.current, msg => resolvedIds.has(String(msg.id)));
     invalidateLiveQueueCache();
     setNewMessageIds((prev) =>
       prev.filter((id) => !resolvedIds.has(String(id)))
@@ -3143,8 +3144,8 @@ async function handleExportGuestInspectionSheet(message) {
       const messageItems = Array.isArray(data) ? data : data?.items;
       const debugTiming = Array.isArray(data) ? null : data?.debugTiming;
       const totalMs = Math.round(performance.now() - requestStartedAt);
-      // Trip feeds can contain read history from older servers. Cleared guest
-      // messages are no longer queue actions, regardless of suppression expiry.
+      // The live queue contains actionable guest messages. A focused trip
+      // includes its complete message history, including previously read messages.
       const actionableMessageItems = Array.isArray(messageItems)
         ? messageItems.filter((message) => {
             const type = message.type || message.message_type;
@@ -3153,7 +3154,7 @@ async function handleExportGuestInspectionSheet(message) {
         : [];
       const nextMessages = Array.isArray(messageItems)
         ? showingTripMessages
-          ? actionableMessageItems
+          ? messageItems
           : actionableMessageItems.filter((message, index) => index < 10 || isCloseoutTask(message) || ["website_availability_attention", "vehicle_diagnostic_alert", "collision_detected", "database_backup_ready", "database_backup_failed"].includes(message.type) || ["return_message_required", "booking_message_required", "review_message_required"].includes(message.type))
         : [];
       const mergedMessages =
@@ -3184,7 +3185,7 @@ async function handleExportGuestInspectionSheet(message) {
           ? [focusedCloseoutTask, ...visibleMessages]
           : visibleMessages;
       const unsuppressedMessages = displayMessages.filter(
-        (message) => !wasRecentlyResolved(message)
+        (message) => showingTripMessages || !wasRecentlyResolved(message)
       );
 
       const nextIds = unsuppressedMessages.map((msg) => msg.id);
@@ -3916,7 +3917,8 @@ async function handleExportGuestInspectionSheet(message) {
                 {message.type === "check_in_required" && message.trip_id && (
                   <QuickCheckIn key={message.trip_id} message={message} onSaved={(trip, advanced) => {
                     invalidateLiveQueueCache();
-                    window.dispatchEvent(new CustomEvent("denmark:trip-updated", { detail: trip }));
+                    if (onTripUpdated) onTripUpdated(trip);
+                    else window.dispatchEvent(new CustomEvent("denmark:trip-updated", { detail: trip }));
                     if (!advanced) {
                       const updateMileage = (item) => item.id === message.id
                         ? { ...item, ending_odometer: trip.ending_odometer }

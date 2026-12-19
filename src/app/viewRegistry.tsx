@@ -121,6 +121,7 @@ export function renderActiveView(ctx: ViewContext) {
         messageMode={ctx.messageMode}
         onClearSelectedTrip={ctx.onClearSelectedTrip}
         onSelectTrip={ctx.onTripFocused}
+        onTripUpdated={ctx.onTripUpdated}
         onEditTrip={ctx.onEditTripFromMessage}
         onOpenMaintenanceVehicle={ctx.onOpenMaintenanceVehicle}
         onOpenBankingReconciliation={() => ctx.onChangeView?.("inbox")}

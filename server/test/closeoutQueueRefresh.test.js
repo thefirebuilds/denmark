@@ -66,8 +66,8 @@ test('open closeouts survive fast/full refreshes and display limits, then clear 
   await context.loadMessages(false);
   assert.equal(rendered.some(m => m.id === diagnostic.id), false);
 
-  // A trip's historical read messages must stay cleared even without a
-  // temporary recently-resolved entry; a fresh unread reply still appears.
+  // A focused trip retains previously read messages and the live check-in
+  // notice. The live queue separately filters resolved guest messages.
   context.messageMode = 'trip';
   context.selectedTrip = { id: 1 };
   response = [
@@ -76,11 +76,13 @@ test('open closeouts survive fast/full refreshes and display limits, then clear 
     { id: 'thread:1', type: 'guest_message_thread', status: 'read' },
     { id: 203, type: 'guest_message', status: 'unread' },
     { id: 204, type: 'trip_booked', status: 'read' },
+    { id: 'check-in:1', type: 'check_in_required', status: 'read' },
   ];
+  context.wasRecentlyResolved = message => message.id === 201;
   await context.loadMessages(false);
-  assert.deepEqual(Array.from(rendered, m => m.id), [203, 204]);
+  assert.deepEqual(Array.from(rendered, m => m.id), [201, 202, 'thread:1', 203, 204, 'check-in:1']);
   await context.loadMessages(false);
-  assert.deepEqual(Array.from(rendered, m => m.id), [203, 204]);
+  assert.deepEqual(Array.from(rendered, m => m.id), [201, 202, 'thread:1', 203, 204, 'check-in:1']);
 
   // An action must bypass both the minute throttle and an older in-flight poll.
   context.messageMode = 'live';

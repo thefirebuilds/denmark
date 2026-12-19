@@ -262,10 +262,10 @@ export default function Home() {
   function handleTripUpdated(savedTrip: TripLike) {
     window.dispatchEvent(new CustomEvent("denmark:trip-updated", { detail: savedTrip }));
     setSelectedTrip((prev) =>
-      prev?.id === savedTrip?.id ? savedTrip : prev
+      prev?.id === savedTrip?.id ? { ...prev, ...savedTrip } : prev
     );
     setTrips((prev) =>
-      prev.map((trip) => (trip.id === savedTrip?.id ? savedTrip : trip))
+      prev.map((trip) => (trip.id === savedTrip?.id ? { ...trip, ...savedTrip } : trip))
     );
   }
 

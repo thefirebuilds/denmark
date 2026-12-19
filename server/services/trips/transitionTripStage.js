@@ -473,8 +473,8 @@ function assertCheckoutMileage(trip, miles) {
       trip.canceled_at || String(trip.status || "").toLowerCase() === "canceled") {
     throw Object.assign(new Error("This trip is no longer eligible for check-in. Refresh the queue."), { statusCode: 409 });
   }
-  if (!Number.isInteger(miles) || miles < 1 || miles > 2147483647 || miles < Number(trip.starting_odometer)) {
-    throw Object.assign(new Error("Enter a positive whole-mile reading at least as high as the starting odometer."), { statusCode: 400 });
+  if (!Number.isInteger(miles) || miles < 1 || miles > 2147483647) {
+    throw Object.assign(new Error("Enter a positive whole-mile odometer reading."), { statusCode: 400 });
   }
 }
 

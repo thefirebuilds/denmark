@@ -27,7 +27,7 @@ test('normal progression requires check-in before awaiting expenses', () => {
   assert.equal(canTransition('check_in','complete'),false);
   const trip = { workflow_stage: 'check_in', starting_odometer: 99000 };
   assert.doesNotThrow(() => assertCheckoutMileage(trip, 99100));
-  assert.throws(() => assertCheckoutMileage(trip, 98999), { statusCode: 400 });
+  assert.doesNotThrow(() => assertCheckoutMileage(trip, 98999));
   assert.throws(() => assertCheckoutMileage(trip, 99100.5), { statusCode: 400 });
   assert.throws(() => assertCheckoutMileage({ ...trip, workflow_stage: 'awaiting_expenses' }, 99100), { statusCode: 409 });
 });
@@ -124,13 +124,48 @@ test('quick check-in corrects captured mileage in the stage update and rejects s
   } };
   const save = finalOdometer => transitionTripStageInTransaction(client, 15, 'awaiting_expenses',
     { finalOdometer, afterCommit: [] });
-  for (const value of [null, 11999, 12001.5, '12000']) {
+  for (const value of [null, 0, 12001.5, '12000']) {
     await assert.rejects(save(value), { statusCode: 400 });
   }
   assert.equal(writes.length, 0);
-  assert.equal((await save(12105)).ending_odometer, 12105);
+  assert.equal((await save(11999)).ending_odometer, 11999);
   assert.equal(writes[0][1], 'awaiting_expenses');
   trip.workflow_stage = 'awaiting_expenses';
   await assert.rejects(save(12106), { statusCode: 409 });
   assert.equal(writes.length, 2);
+});
+
+test('focused trip feed includes checkout and the full saved message history', async () => {
+  const source = fs.readFileSync(path.join(__dirname, '../routes/trips.js'), 'utf8');
+  const start = source.indexOf('router.get("/:id/messages"');
+  const end = source.indexOf('\n});', start) + 4;
+  let handler;
+  const trip = { id: 15, reservation_id: 63778222, workflow_stage: 'check_in',
+    trip_end: '2026-12-17T14:00:00Z', starting_odometer: 130000, ending_odometer: 129900 };
+  const history = [{ id: 1, message_type: 'guest_message', status: 'read' },
+    { id: 2, message_type: 'trip_booked', status: 'read' }];
+  const context = vm.createContext({
+    router: { get: (_path, route) => { handler = route; } },
+    ensureVehicleAliasesTable: async () => {}, ensureTripRuntimeSchema: async () => {}, ensureMessageRuntimeSchema: async () => {},
+    pool: { query: async sql => {
+      if (sql.includes('JOIN messages m ON m.trip_id = t.id')) {
+        assert.match(sql, /m.trip_id IS NULL AND m.reservation_id = t.reservation_id/);
+        assert.doesNotMatch(sql, /guest_message' OR m.status/);
+        return { rows: history };
+      }
+      if (sql.includes("t.workflow_stage = 'check_in'")) return { rows: [trip] };
+      return { rows: [] };
+    } },
+    mapCheckInNotice, getEnabledLocations: async () => [],
+    mapHandoffNoticeRow: row => row, mapInspectionExportNoticeRow: row => row,
+    attachMaintenanceToPrepNotices: rows => rows, isUncorrelatedUnreadMessage: () => false,
+    isActionableBookingMessage: () => false, console,
+  });
+  vm.runInContext(source.slice(start, end), context);
+  let result;
+  await handler({ params: { id: '15' } }, { json: value => { result = value; }, status: code => assert.fail(`Unexpected status ${code}`) });
+  assert.equal(result[0].type, 'check_in_required');
+  assert.equal(result[0].ending_odometer, 129900);
+  assert.ok(result.some(row => row.id === 1));
+  assert.ok(result.some(row => row.id === 2));
 });
