@@ -177,6 +177,8 @@ async function fetchTripsForVehicles(client, startDate, endDate, options = {}) {
         t.turo_vehicle_id,
         t.trip_start,
         t.trip_end,
+        t.returned_at,
+        t.status,
         t.amount,
         t.fuel_reimbursement_total,
         t.starting_odometer,
@@ -192,6 +194,7 @@ async function fetchTripsForVehicles(client, startDate, endDate, options = {}) {
       FROM trips t
       ${obdJoins}
       WHERE t.trip_start <= $2
+        AND t.deleted_at IS NULL
         AND t.trip_end >= COALESCE($1, t.trip_start)
         AND (
           t.canceled_at IS NULL
@@ -545,7 +548,7 @@ function getTripSortTime(trip, fieldName) {
 
 function calculateTripOffTripMiles(trips) {
   const odometerTrips = (trips || [])
-    .filter((trip) => toNumber(trip?.starting_odometer, null) != null)
+    .filter((trip) => !isCanceledMileageTrip(trip) && toNumber(trip?.starting_odometer, null) != null)
     .slice()
     .sort((a, b) => {
       const startDiff =
@@ -570,7 +573,8 @@ function calculateTripOffTripMiles(trips) {
   let firstTripStartOdometer = null;
   let lastClosedTripEndOdometer = null;
   let lastKnownOdometer = null;
-  let offTripMiles = 0;
+  const mileageAudit = calculateTripOffTripAudit(trips);
+  const offTripMiles = mileageAudit.segments.reduce((sum, segment) => sum + segment.off_trip_miles, 0);
   let tripMiles = 0;
   let tripOdometerCount = 0;
   let skippedTripOdometerCount = 0;
@@ -590,7 +594,6 @@ function calculateTripOffTripMiles(trips) {
     }
 
     if (lastKnownOdometer != null && startOdometer > lastKnownOdometer) {
-      offTripMiles += startOdometer - lastKnownOdometer;
       lastKnownOdometer = startOdometer;
     }
 
@@ -624,7 +627,7 @@ function calculateTripOffTripMiles(trips) {
     lastClosedTripEndOdometer < firstTripStartOdometer
   ) {
     return {
-      offTripMiles: 0,
+      offTripMiles: clampNonNegative(offTripMiles),
       tripMiles,
       totalMiles: 0,
       firstTripStartOdometer,
@@ -667,8 +670,15 @@ function getObdOdometerSuggestionFields(trip) {
   };
 }
 
+function isCanceledMileageTrip(trip) {
+  return Boolean(trip?.canceled_at) ||
+    ["canceled", "cancelled"].includes(String(trip?.status || "").toLowerCase()) ||
+    String(trip?.workflow_stage || "").toLowerCase() === "canceled";
+}
+
 function calculateTripOffTripAudit(trips, endDate = null) {
   const odometerTrips = (trips || [])
+    .filter(trip => !isCanceledMileageTrip(trip))
     .slice()
     .sort((a, b) => {
       const startDiff =
@@ -703,6 +713,10 @@ function calculateTripOffTripAudit(trips, endDate = null) {
         anchor_previous_ending_odometer: lastKnownOdometer,
         ...getObdOdometerSuggestionFields(trip),
       });
+      // The interval leading into this trip has an unknown split. A usable
+      // checkout reading can still establish the next off-trip boundary.
+      lastKnownOdometer = endOdometer != null && endOdometer > 0 ? endOdometer : null;
+      lastClosedTrip = lastKnownOdometer == null ? null : trip;
       continue;
     }
 
@@ -710,17 +724,19 @@ function calculateTripOffTripAudit(trips, endDate = null) {
       lastKnownOdometer = startOdometer;
     }
 
-    if (lastKnownOdometer != null && startOdometer > lastKnownOdometer) {
+    const previousEnd = lastClosedTrip?.returned_at || lastClosedTrip?.trip_end;
+    const previousTripEndMs = previousEnd ? new Date(previousEnd).getTime() : NaN;
+    const nextTripStartMs = trip?.trip_start ? new Date(trip.trip_start).getTime() : NaN;
+    if (lastClosedTrip && lastKnownOdometer != null && startOdometer > lastKnownOdometer &&
+        (endOdometer == null || endOdometer >= startOdometer) &&
+        Number.isFinite(previousTripEndMs) && Number.isFinite(nextTripStartMs) && nextTripStartMs >= previousTripEndMs) {
       const gapMiles = clampNonNegative(startOdometer - lastKnownOdometer);
-      const previousTripEndMs =
-        lastClosedTrip?.trip_end ? new Date(lastClosedTrip.trip_end).getTime() : NaN;
-      const nextTripStartMs = trip?.trip_start ? new Date(trip.trip_start).getTime() : NaN;
 
       segments.push({
         previous_trip_id: lastClosedTrip?.id ?? null,
         previous_reservation_id: lastClosedTrip?.reservation_id ?? null,
         previous_guest_name: lastClosedTrip?.guest_name ?? null,
-        previous_trip_end: lastClosedTrip?.trip_end ?? null,
+        previous_trip_end: previousEnd,
         previous_ending_odometer: lastKnownOdometer,
         next_trip_id: trip?.id ?? null,
         next_reservation_id: trip?.reservation_id ?? null,
@@ -760,6 +776,8 @@ function calculateTripOffTripAudit(trips, endDate = null) {
         anchor_previous_ending_odometer: lastKnownOdometer,
         ...getObdOdometerSuggestionFields(trip),
       });
+      lastKnownOdometer = null;
+      lastClosedTrip = null;
       continue;
     }
 
@@ -779,6 +797,8 @@ function calculateTripOffTripAudit(trips, endDate = null) {
         anchor_previous_ending_odometer: lastKnownOdometer,
         ...getObdOdometerSuggestionFields(trip),
       });
+      lastKnownOdometer = null;
+      lastClosedTrip = null;
       continue;
     }
 
@@ -798,6 +818,8 @@ function calculateTripOffTripAudit(trips, endDate = null) {
         anchor_previous_ending_odometer: lastKnownOdometer,
         ...getObdOdometerSuggestionFields(trip),
       });
+      lastKnownOdometer = null;
+      lastClosedTrip = null;
       continue;
     }
 

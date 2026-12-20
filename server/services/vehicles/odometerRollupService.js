@@ -427,6 +427,11 @@ async function refreshVehicleOdometerRollups({
 
 async function refreshTripVehicleOdometer(client, tripId) {
   try {
+    await require("../metrics/metricReportCache").invalidateMileageReports(client);
+  } catch (error) {
+    console.warn(`[odometer] mileage report refresh request failed for trip ${tripId}: ${error.message || error}`);
+  }
+  try {
     await refreshVehicleOdometerRollups({ client, tripId });
   } catch (error) {
     console.warn(`[odometer] refresh failed for trip ${tripId}: ${error.message || error}`);

@@ -8,6 +8,7 @@ const REPORT_HOURS = Object.freeze({ summary: 1, vehicles: 1, business: 1,
   trends: 4, parking: 4, homeTransfers: 4, offTripAudit: 4, vehicleFinancial: 4, quarterlyAnalysis: 4,
   businessSnapshot: 24 });
 const LOCK_KEY = 1146245970;
+const MILEAGE_REPORT_KINDS = ["offTripAudit", "vehicles"];
 let schemaPromise;
 
 // Deployment/startup only. Report GETs never create tables or indexes.
@@ -44,7 +45,8 @@ function describeReport(kind, input = {}) {
       if (input[key] != null) params[key] = String(input[key]).slice(0, 32);
     }
   }
-  const cacheKey = `v1:${kind}:${createHash('sha256').update(JSON.stringify(params)).digest('hex')}`;
+  const version = MILEAGE_REPORT_KINDS.includes(kind) ? 'v2' : 'v1';
+  const cacheKey = `${version}:${kind}:${createHash('sha256').update(JSON.stringify(params)).digest('hex')}`;
   return { kind, params, cacheKey, intervalMs: REPORT_HOURS[kind] * HOUR_MS };
 }
 
@@ -141,7 +143,8 @@ function createMetricReportCache({ db = pool, compute = computeReport, runRefres
             if (!payload || typeof payload !== 'object' || Array.isArray(payload)) throw new Error('Invalid metrics report result');
             await coordinator.query(`UPDATE public.metric_report_cache
               SET payload = $2::jsonb, calculated_at = NOW(),
-                  refresh_after = NOW() + ($3::double precision * INTERVAL '1 millisecond'),
+                  refresh_after = CASE WHEN refresh_after > last_attempt_at THEN NOW()
+                    ELSE NOW() + ($3::double precision * INTERVAL '1 millisecond') END,
                   next_attempt_at = NOW(), last_error_at = NULL
               WHERE cache_key = $1`, [row.cache_key, JSON.stringify(payload), report.intervalMs]);
             snapshots.delete(row.cache_key);
@@ -166,6 +169,15 @@ function createMetricReportCache({ db = pool, compute = computeReport, runRefres
         }
       });
     } finally { running = false; }
+  }
+
+  async function invalidateMileageReports(client = db) {
+    await client.query(`UPDATE public.metric_report_cache
+      SET refresh_after = NOW(), next_attempt_at = NOW()
+      WHERE report_kind = ANY($1::text[]) AND cache_key LIKE 'v2:%'`, [MILEAGE_REPORT_KINDS]);
+    for (const [key, entry] of snapshots) {
+      if (MILEAGE_REPORT_KINDS.includes(entry.report.meta.kind)) snapshots.delete(key);
+    }
   }
 
   function savedMetricReport(kind, parameters = req => req.query || {}) {
@@ -213,7 +225,7 @@ function createMetricReportCache({ db = pool, compute = computeReport, runRefres
       return limitedRead(req, res, next);
     };
   }
-  return { getSavedReport, refreshDueReport, savedMetricReport };
+  return { getSavedReport, refreshDueReport, savedMetricReport, invalidateMileageReports };
 }
 
 module.exports = { ...createMetricReportCache(), createMetricReportCache,

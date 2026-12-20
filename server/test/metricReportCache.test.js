@@ -51,6 +51,15 @@ function database() {
       Object.assign(rows.get(values[0]), { last_error_at: new Date(now), next_attempt_at: new Date(now + 900000) });
       return { rows: [] };
     }
+    if (sql.includes('SET refresh_after = NOW(), next_attempt_at = NOW()')) {
+      for (const row of rows.values()) {
+        if (values[0].includes(row.report_kind) && row.cache_key.startsWith('v2:')) {
+          row.refresh_after = new Date(now);
+          row.next_attempt_at = new Date(now);
+        }
+      }
+      return { rows: [] };
+    }
     assert.fail(`Unexpected query: ${sql}`);
   }
   return { rows, queries, advance: ms => { now += ms; }, clock: () => now,
@@ -82,6 +91,17 @@ function database() {
     },
   };
 }
+
+test('odometer corrections invalidate cached mileage reports without waiting four hours', async () => {
+  const db = database();
+  const cache = service(db, async () => ({ segments: [] }));
+  await cache.getSavedReport('offTripAudit', {});
+  await cache.refreshDueReport();
+  assert.equal((await cache.getSavedReport('offTripAudit', {})).meta.stale, false);
+  db.advance(1000);
+  await cache.invalidateMileageReports();
+  assert.equal((await cache.getSavedReport('offTripAudit', {})).meta.stale, true);
+});
 
 function service(db, compute, runRefresh = work => work()) {
   return createMetricReportCache({ db, compute, clock: db.clock, runRefresh });

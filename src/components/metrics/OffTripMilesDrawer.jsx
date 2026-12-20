@@ -228,9 +228,10 @@ export default function OffTripMilesDrawer({
                   <div className="metrics-audit-callout">
                     <strong>Unaccounted mileage clues</strong>
                     <span>
-                      Excluded trips are usually open trips, missing odometer
-                      readings, or odometer regressions. Those miles can sit in
-                      the unaccounted bucket until the trip is closed or reviewed.
+                      Open trips, missing odometer readings, and odometer
+                      regressions leave mileage unclassified until corrected or
+                      reviewed. Only gaps with usable trip boundaries count as
+                      off-trip miles.
                     </span>
                   </div>
                 </section>
