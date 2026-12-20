@@ -865,6 +865,33 @@ body {
     transparent;
 }
 
+.trip-message-history {
+  border: 1px solid #2a395d;
+  background: #10182c;
+  border-radius: 12px;
+  padding: 12px;
+}
+
+.trip-message-history > summary {
+  cursor: pointer;
+  font-weight: 700;
+  color: #dce8fb;
+}
+
+.trip-message-history > summary span {
+  margin-inline-start: 8px;
+  color: #8fa6ca;
+  font-size: 0.78rem;
+  font-weight: 400;
+}
+
+.trip-message-history__list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 10px;
+}
+
 .message {
   border: 1px solid #2a395d;
   background: #10182c;
@@ -1268,6 +1295,28 @@ body {
 .message-maintenance-task--compact {
   padding: 8px 10px;
   gap: 0;
+}
+
+.message-home-maintenance {
+  display: block;
+  padding: 8px 10px;
+}
+
+.message-home-maintenance > summary {
+  cursor: pointer;
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+
+.message-home-maintenance > summary small {
+  display: block;
+  margin-top: 4px;
+  color: #8fa2bf;
+  font-weight: 400;
+}
+
+.message-home-maintenance[open] > summary {
+  margin-bottom: 9px;
 }
 
 .message-maintenance-task--compact .message-maintenance-plan-date,

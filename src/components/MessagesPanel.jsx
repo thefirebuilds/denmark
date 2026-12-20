@@ -3562,6 +3562,14 @@ async function handleExportGuestInspectionSheet(message) {
   }, [inspectionExport]);
 
   const showingTripMessages = messageMode === "trip" && selectedTrip?.id;
+  const isPastTripMessage = (message) => showingTripMessages &&
+    message.status === "read" && /^\d+$/.test(String(message.id)) &&
+    !isBookingConfirmationTask(message);
+  const historyMessages = showingTripMessages ? messages.filter(isPastTripMessage) : [];
+  const messageGroups = [
+    { key: "current", items: messages.filter(message => !isPastTripMessage(message)) },
+    ...(historyMessages.length ? [{ key: "history", items: historyMessages }] : []),
+  ];
   const visibleUnmatchedNotificationCount = showingTripMessages
     ? 0
     : messages.filter(isUnmatchedNotification).length;
@@ -3733,7 +3741,8 @@ async function handleExportGuestInspectionSheet(message) {
 
         {!loading &&
           !error &&
-          messages.map((message, messageIndex) => {
+          messageGroups.map(group => {
+            const cards = group.items.map((message, messageIndex) => {
             const isUnread = message.status === "unread";
             const isNew = newMessageIds.includes(message.id);
             const canAdvanceHandoff = isHandoffReadyTask(message);
@@ -3858,7 +3867,7 @@ async function handleExportGuestInspectionSheet(message) {
             const queueTopic = getMessageQueueTopic(message);
             const previousQueueTopic =
               messageIndex > 0
-                ? getMessageQueueTopic(messages[messageIndex - 1])
+                ? getMessageQueueTopic(group.items[messageIndex - 1])
                 : null;
             const showQueueTopic =
               !showingTripMessages && queueTopic.id !== previousQueueTopic?.id;
@@ -3905,7 +3914,7 @@ async function handleExportGuestInspectionSheet(message) {
                   </div>
                 </div>
 
-                {!isDailyBriefDismissed && (!canReviewGuestThread || !message.guest_messages?.length) && (
+                {!canShowHomeMaintenance && !isDailyBriefDismissed && (!canReviewGuestThread || !message.guest_messages?.length) && (
                   <div className={`message-body ${['database_backup_ready','database_backup_failed'].includes(message.type || message.message_type) ? 'message-backup-body' : ''}`}>
                     {queueTopic.id === "guest_messages"
                       ? <GuestMessageBody body={canReviewGuestThread
@@ -4530,22 +4539,25 @@ async function handleExportGuestInspectionSheet(message) {
                 )}
 
                 {canShowHomeMaintenance && (
-                  <details className="message-booking-task" open={!expandedMaintenanceIds.has(message.id)}>
-                    <summary onClick={(event) => {
-                      event.preventDefault();
-                      event.stopPropagation();
-                      toggleMaintenanceNotice(message.id);
-                    }}>
-                      Garlic Creek — {message.maintenance_task_count} pending maintenance tasks
+                  <details className="message-maintenance-task message-home-maintenance"
+                    onClick={(event) => event.stopPropagation()}>
+                    <summary>
+                      Garlic Creek · {message.maintenance_task_count} pending
+                      <small>GPS reported {formatTripTime(message.timestamp)}</small>
                     </summary>
                     {message.maintenance_tasks?.length ? (
-                      <ul>
+                      <div className="message-maintenance-list">
                         {message.maintenance_tasks.map(task => (
-                          <li key={task.id}>{task.title} — {task.status.replaceAll("_", " ")}</li>
+                          <div key={task.id} className="message-maintenance-item">
+                            <div>
+                              <strong>{task.title || "Maintenance task"}</strong>
+                              <span>{(task.status || "open").replaceAll("_", " ")}</span>
+                            </div>
+                            <em>{task.priority || "medium"}</em>
+                          </div>
                         ))}
-                      </ul>
+                      </div>
                     ) : <p>No pending maintenance tasks.</p>}
-                    <small>Location reported {formatTripTime(message.timestamp)}</small>
                   </details>
                 )}
 
@@ -4628,7 +4640,7 @@ async function handleExportGuestInspectionSheet(message) {
                   </div>
                 )}
 
-                {hasMaintenanceDetails && (
+                {hasMaintenanceDetails && !canShowHomeMaintenance && (
                   <div
                     className={`message-maintenance-task ${
                       maintenanceDetailsExpanded
@@ -4980,6 +4992,13 @@ async function handleExportGuestInspectionSheet(message) {
                 </article>
               </Fragment>
             );
+            });
+            return group.key === "history" ? (
+              <details key={`history:${selectedTrip.id}`} className="trip-message-history">
+                <summary>Message history <span>{group.items.length} messages</span></summary>
+                <div className="trip-message-history__list">{cards}</div>
+              </details>
+            ) : <Fragment key={group.key}>{cards}</Fragment>;
           })}
       </div>
 
