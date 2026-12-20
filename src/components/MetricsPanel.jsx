@@ -695,9 +695,31 @@ function BusinessHeartbeat({
           )}
           tone={getMoneyTone(summary?.expense_per_trip_mile_delta, "lower")}
         />
+        <HeartbeatMetric
+          label="Expenses / Mile (All Time)"
+          value={summary?.expense_per_trip_mile_all_time == null ? "—" : formatCurrencyCompact(summary.expense_per_trip_mile_all_time)}
+          comp="Lifetime expenses / recorded trip miles"
+        />
       </HeartbeatRow>
 
       <HeartbeatRow label="Yield + Pace">
+        <div className="heartbeat-metric">
+          <span>Guest ratings</span>
+          <strong>{summary?.guest_ratings_received ?? "—"} received · {summary?.guest_ratings_open ?? "—"} open</strong>
+          {Array.isArray(summary?.guest_ratings_outstanding) ? <>
+            {summary.guest_ratings_outstanding.filter(trip => trip.within_review_window).map(trip => (
+              <em key={trip.trip_id}>{trip.guest_name || "Unknown guest"} · #{trip.reservation_id || trip.trip_id}</em>
+            ))}
+            {summary.guest_ratings_outstanding.some(trip => !trip.within_review_window) && (
+              <details>
+                <summary>{summary.guest_ratings_outstanding.filter(trip => !trip.within_review_window).length} unrated after review window</summary>
+                {summary.guest_ratings_outstanding.filter(trip => !trip.within_review_window).map(trip => (
+                  <div key={trip.trip_id}><em>{trip.guest_name || "Unknown guest"} · #{trip.reservation_id || trip.trip_id}</em></div>
+                ))}
+              </details>
+            )}
+          </> : <em>Trip list available after report refresh</em>}
+        </div>
         <HeartbeatMetric
           label="Average Trip Price"
           value={formatCurrencyCompact(summary?.average_trip_price)}
@@ -2586,15 +2608,6 @@ const mileageStats = useMemo(() => {
       {!loading && summary && (
         <>
           <MetricsDashboardLayout>
-          <MetricsLayoutCard layoutId="ratings" label="Guest ratings">
-            <MetricCard
-              label="Guest ratings"
-              value={`${summary.guest_ratings_received == null ? "—" : formatNumber(summary.guest_ratings_received)} received · ${summary.guest_ratings_open == null ? "—" : formatNumber(summary.guest_ratings_open)} open`}
-              subtitle={summary.guest_ratings_open == null
-                ? "Open count available after the saved report refreshes"
-                : "Open trips in this range are still within the 10-day review window"}
-            />
-          </MetricsLayoutCard>
           <MetricsLayoutCard layoutId="daily-flow" label="Daily Flow" visible={Boolean(trends?.points?.length)}>
           <RevenueExpenseSparkline trends={trends} summary={summary} />
           </MetricsLayoutCard>
@@ -3239,14 +3252,6 @@ const mileageStats = useMemo(() => {
                     ? "positive"
                     : "warning"
                 }
-              />
-              <LedgerLine
-                label="Keep / Drop Unlimited"
-                value={`${formatNumber(
-                  Number(parkingMetrics.summary.keepUnlimitedCount ?? 0) +
-                    Number(parkingMetrics.summary.residentCount ?? 0)
-                )} / ${formatNumber(parkingMetrics.summary.dropUnlimitedCount)}`}
-                detail="Unlimited justified / below break-even"
               />
               <LedgerLine
                 label="Home / Parking Transfers"
@@ -4086,8 +4091,8 @@ const mileageStats = useMemo(() => {
 
               <MetricCard
                 label="Cleaning / Trip"
-                value={`${formatCurrencyCompact(summary.cleaning_cost_per_overlapping_trip)} actual`}
-                subtitle={`${formatCurrencyCompact(summary.cleaning_cost_per_prorated_trip)} effective`}
+                value={summary.cleaning_cost_per_trip_all_time == null ? "—" : formatCurrencyCompact(summary.cleaning_cost_per_trip_all_time)}
+                subtitle="All-time cleaning expenses / completed trips"
               />
             </div>
             <div className="trip-length-grid">

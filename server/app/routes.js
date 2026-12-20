@@ -18,6 +18,7 @@ const databaseRouter = require("../routes/database");
 const systemActivityRouter = require("../routes/systemActivity");
 const googleCalendarRoutes = require("../routes/googleCalendar");
 const physicalAlertRoutes = require("../routes/physicalAlerts");
+const { getLocalTemperature } = require("../services/weather/localTemperature");
 const {
   authenticateServiceToken,
   requirePermission,
@@ -43,6 +44,14 @@ function registerApiRoutes(app) {
   );
 
   app.use("/api", defaultCors, authRoutes);
+  app.get("/api/local-temperature", defaultCors, requirePermission("vehicles.read"), async (_req, res) => {
+    res.set("Cache-Control", "no-store");
+    try {
+      res.json(await getLocalTemperature());
+    } catch {
+      res.json({ available: false, source: "National Weather Service" });
+    }
+  });
   app.use(
     "/api/messages",
     defaultCors,

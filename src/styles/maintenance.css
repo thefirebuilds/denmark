@@ -1515,6 +1515,19 @@ select.drawer-input option {
   gap: 8px;
 }
 
+.drawer-temperature-reference {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+}
+
+.drawer-temperature-reference small {
+  display: block;
+  margin-top: 3px;
+}
+
 .drawer-history {
   margin-top: 12px;
   padding-top: 12px;

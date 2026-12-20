@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { getUniqueMaintenanceHistory } from "../../utils/maintenanceHistory";
+import { centralDate, useLocalTemperature, temperatureObservationTime } from "../../hooks/useLocalTemperature";
 import { fetchLaborSuggestion, laborSuggestionLabel } from '../../utils/maintenanceLaborSuggestion';
 
 function getMaxFutureDate(days = 7) {
@@ -113,6 +114,9 @@ function renderHistorySummary(ruleCode, entry) {
   if (code === "ac_performance_check" || code.includes("ac_performance")) {
     const bits = [];
     if (data.ambient_temp_f != null) bits.push(`Ambient ${data.ambient_temp_f} F`);
+    if (data.ambient_temp_source === "nws_observation") {
+      bits.push(`Weather reference ${data.ambient_temp_station || "NWS"} ${temperatureObservationTime(data.ambient_temp_observed_at)}`);
+    }
     if (data.vent_temp_f != null) bits.push(`Vent ${data.vent_temp_f} F`);
     if (data.temperature_delta_f != null) bits.push(`Delta ${data.temperature_delta_f} F`);
     if (data.low_side_pressure_psi != null) {
@@ -267,10 +271,11 @@ export default function InspectionItemDrawer({
     rearPadMm: "",
     rotorCondition: "",
     acAmbientTempF: "",
+    acAmbientReference: null,
     acVentTempF: "",
     acLowSidePressurePsi: "",
     acHighSidePressurePsi: "",
-    acCompressorEngages: false,
+    acCompressorEngages: null,
     wheelBearingsOk: false,
     tieRodsOk: false,
     ballJointsOk: false,
@@ -279,9 +284,11 @@ export default function InspectionItemDrawer({
     wiperSize2: "",
     wiperSize3: "",
   });
+  const localTemperature = useLocalTemperature(Boolean(open && item?.ruleCode === "ac_performance_check"));
 
   const [historyLimit, setHistoryLimit] = useState(5);
   const laborEdited = useRef(false);
+  const ambientEdited = useRef(false);
   const [laborSuggestion, setLaborSuggestion] = useState(null);
   const [laborSuggestionLoading, setLaborSuggestionLoading] = useState(false);
   const [laborSuggestionError, setLaborSuggestionError] = useState(false);
@@ -302,6 +309,7 @@ export default function InspectionItemDrawer({
   useEffect(() => {
     if (!open || !item) return;
     laborEdited.current = false;
+    ambientEdited.current = false;
 
     const lastData = item.lastEvent?.data || {};
     const code = String(item.ruleCode || "").toLowerCase();
@@ -337,7 +345,7 @@ export default function InspectionItemDrawer({
       : "";
 
     setForm({
-      performedAt: new Date().toISOString().slice(0, 10),
+      performedAt: centralDate(),
       odometerMiles:
         vehicle?.currentOdometerMiles != null
           ? String(vehicle.currentOdometerMiles)
@@ -369,23 +377,12 @@ export default function InspectionItemDrawer({
       tieRodsOk: Boolean(lastData.tie_rods_ok),
       ballJointsOk: Boolean(lastData.ball_joints_ok),
       steeringPlayOk: Boolean(lastData.steering_play_ok),
-      acAmbientTempF:
-        lastData.ambient_temp_f != null
-          ? String(lastData.ambient_temp_f)
-          : vehicle?.exteriorAirTempF != null
-          ? String(vehicle.exteriorAirTempF)
-          : "",
-      acVentTempF:
-        lastData.vent_temp_f != null ? String(lastData.vent_temp_f) : "",
-      acLowSidePressurePsi:
-        lastData.low_side_pressure_psi != null
-          ? String(lastData.low_side_pressure_psi)
-          : "",
-      acHighSidePressurePsi:
-        lastData.high_side_pressure_psi != null
-          ? String(lastData.high_side_pressure_psi)
-          : "",
-      acCompressorEngages: Boolean(lastData.compressor_engages),
+      acAmbientTempF: "",
+      acAmbientReference: null,
+      acVentTempF: "",
+      acLowSidePressurePsi: "",
+      acHighSidePressurePsi: "",
+      acCompressorEngages: null,
       wiperSize1:
         lastData.wiper_size_1_inches != null
           ? String(lastData.wiper_size_1_inches)
@@ -408,8 +405,20 @@ export default function InspectionItemDrawer({
     item?.lastEvent?.odometerMiles,
     vehicle?.vin,
     vehicle?.currentOdometerMiles,
-    vehicle?.exteriorAirTempF,
   ]);
+
+  useEffect(() => {
+    if (!open || item?.ruleCode !== "ac_performance_check" || !localTemperature?.available || localTemperature.stale) return;
+    setForm(current => {
+      if (ambientEdited.current || current.acAmbientTempF !== "" ||
+          current.performedAt !== centralDate(localTemperature.observedAt)) return current;
+      return {
+        ...current,
+        acAmbientTempF: String(localTemperature.temperatureF),
+        acAmbientReference: localTemperature,
+      };
+    });
+  }, [open, item?.ruleCode, localTemperature, form.performedAt, form.acAmbientTempF]);
 
   useEffect(() => {
     if (!open || !item?.ruleCode || !vehicle?.vin) return;
@@ -434,9 +443,13 @@ export default function InspectionItemDrawer({
 
   function updateField(field, value) {
     if (field === 'laborHours') laborEdited.current = true;
+    if (field === "acAmbientTempF") ambientEdited.current = true;
     setForm((current) => ({
       ...current,
       [field]: value,
+      ...(field === "acAmbientTempF" && { acAmbientReference: null }),
+      ...(field === "performedAt" && current.acAmbientReference &&
+        value !== centralDate(current.acAmbientReference.observedAt) && { acAmbientTempF: "", acAmbientReference: null }),
     }));
   }
 
@@ -588,6 +601,11 @@ export default function InspectionItemDrawer({
         ...(isAcPerformanceCheck
           ? {
               ambient_temp_f: toNumberOrNull(form.acAmbientTempF),
+              ambient_temp_source: form.acAmbientReference ? "nws_observation" : "manual",
+              ...(form.acAmbientReference && {
+                ambient_temp_observed_at: form.acAmbientReference.observedAt,
+                ambient_temp_station: form.acAmbientReference.stationId,
+              }),
               vent_temp_f: toNumberOrNull(form.acVentTempF),
               temperature_delta_f: acTemperatureDeltaF,
               low_side_pressure_psi: toNumberOrNull(
@@ -949,7 +967,30 @@ export default function InspectionItemDrawer({
           {item.ruleCode === "ac_performance_check" ? (
             <div className="drawer-field">
               <label className="drawer-label">A/C performance</label>
+              {localTemperature?.available ? (
+                <div className="drawer-context drawer-temperature-reference">
+                  <div>
+                    Local outside air {localTemperature.temperatureF}°F
+                    {localTemperature.stale && " (last reading)"}
+                    <small>{localTemperature.stationName || localTemperature.stationId} · {temperatureObservationTime(localTemperature.observedAt)}</small>
+                  </div>
+                  <button type="button" className="drawer-radio-pill"
+                    disabled={saving || localTemperature.stale ||
+                      form.performedAt !== centralDate(localTemperature.observedAt)}
+                    onClick={() => setForm(current => ({
+                      ...current, acAmbientTempF: String(localTemperature.temperatureF),
+                      acAmbientReference: localTemperature,
+                    }))}>
+                    Use local temperature
+                  </button>
+                </div>
+              ) : <div className="drawer-context">Local temperature unavailable. Enter the outside air reading.</div>}
+              {form.acAmbientReference && <div className="drawer-context">
+                Using weather observation from {temperatureObservationTime(form.acAmbientReference.observedAt)}
+              </div>}
               <div className="drawer-check-grid">
+                <label className="drawer-field">
+                  <span className="drawer-label">Outside air temperature (°F)</span>
                 <input
                   className="drawer-input"
                   type="number"
@@ -959,7 +1000,10 @@ export default function InspectionItemDrawer({
                   placeholder="Outside air F"
                   disabled={saving}
                 />
+                </label>
 
+                <label className="drawer-field">
+                  <span className="drawer-label">Center vent temperature (°F)</span>
                 <input
                   className="drawer-input"
                   type="number"
@@ -969,7 +1013,10 @@ export default function InspectionItemDrawer({
                   placeholder="Center vent F"
                   disabled={saving}
                 />
+                </label>
 
+                <label className="drawer-field">
+                  <span className="drawer-label">Low-side refrigerant pressure (psi)</span>
                 <input
                   className="drawer-input"
                   type="number"
@@ -982,7 +1029,10 @@ export default function InspectionItemDrawer({
                   placeholder="Low side psi"
                   disabled={saving}
                 />
+                </label>
 
+                <label className="drawer-field">
+                  <span className="drawer-label">High-side refrigerant pressure (psi)</span>
                 <input
                   className="drawer-input"
                   type="number"
@@ -995,14 +1045,26 @@ export default function InspectionItemDrawer({
                   placeholder="High side psi"
                   disabled={saving}
                 />
+                </label>
 
                 <button
                   type="button"
-                  className={`drawer-radio-pill ${form.acCompressorEngages ? "selected" : ""}`}
-                  onClick={() => updateCheckbox("acCompressorEngages")}
+                  className={`drawer-radio-pill ${form.acCompressorEngages === true ? "selected" : ""}`}
+                  aria-pressed={form.acCompressorEngages === true}
+                  onClick={() => updateField("acCompressorEngages", true)}
                   disabled={saving}
                 >
                   Compressor engages
+                </button>
+
+                <button
+                  type="button"
+                  className={`drawer-radio-pill ${form.acCompressorEngages === false ? "selected" : ""}`}
+                  aria-pressed={form.acCompressorEngages === false}
+                  onClick={() => updateField("acCompressorEngages", false)}
+                  disabled={saving}
+                >
+                  Compressor does not engage
                 </button>
 
                 <div className="drawer-context">

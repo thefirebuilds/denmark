@@ -2004,22 +2004,6 @@ async function computeBusinessMetricsForWindow({ key, startDate, endDate }, clie
     metric.data_confidence = getConfidenceLabel(metric.confidence_score);
     metric.recommendation_status = buildVehicleRecommendation(metric, settings);
 
-    if (metric.utilization_rate > 1.02) {
-      flags.push(
-        buildQualityFlag(
-          periodKey,
-          "vehicle",
-          metric.vehicle_id,
-          "occupancy_over_100",
-          "medium",
-          0.06,
-          `${metric.vehicle_name} shows utilization above 100%`
-        )
-      );
-      metric.confidence_score = Math.max(0.05, metric.confidence_score - 0.06);
-      metric.data_confidence = getConfidenceLabel(metric.confidence_score);
-    }
-
     fleetMetrics.push({
       ...metric,
       setup_costs_total: roundMoney(metric.setup_costs_total),

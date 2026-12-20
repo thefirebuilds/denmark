@@ -339,12 +339,13 @@ function sumBy(array, valueFn) {
   return (array || []).reduce((sum, item) => sum + toNumber(valueFn(item)), 0);
 }
 
-function countGuestRatings(trips, startDate, endDate, now = new Date()) {
+function auditGuestRatings(trips, startDate, endDate, now = new Date()) {
   const canceled = new Set(["canceled", "cancelled"]);
   const started = new Set(["in_progress", "check_in", "awaiting_expenses", "complete"]);
   const reviewCutoff = now.getTime() - 10 * 24 * 60 * 60 * 1000;
   let received = 0;
   let open = 0;
+  const outstanding = [];
 
   for (const trip of trips) {
     const stage = trip.workflow_stage?.toLowerCase();
@@ -354,15 +355,30 @@ function countGuestRatings(trips, startDate, endDate, now = new Date()) {
 
     if (trip.guest_rating_received) {
       received++;
-    } else if (end <= now && end > reviewCutoff && (trip.returned_at || trip.closed_out || started.has(stage))) {
-      open++;
+    } else if (end <= now && (trip.returned_at || trip.closed_out || started.has(stage))) {
+      const withinWindow = end > reviewCutoff;
+      if (withinWindow) open++;
+      outstanding.push({
+        trip_id: trip.id,
+        reservation_id: trip.reservation_id,
+        guest_name: trip.guest_name,
+        trip_end: trip.trip_end,
+        within_review_window: withinWindow,
+      });
     }
   }
 
+  outstanding.sort((a, b) => Date.parse(a.trip_end) - Date.parse(b.trip_end));
+  return { received, open, outstanding };
+}
+
+function countGuestRatings(trips, startDate, endDate, now = new Date()) {
+  const { received, open } = auditGuestRatings(trips, startDate, endDate, now);
   return { received, open };
 }
 
 module.exports = {
+  auditGuestRatings,
   TOLL_COLLECTION_WAIT_HOURS,
   clampNonNegative,
   countGuestRatings,

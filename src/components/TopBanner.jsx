@@ -1,4 +1,5 @@
 import { useMemo, useState } from "react";
+import { useLocalTemperature, temperatureObservationTime } from "../hooks/useLocalTemperature";
 
 function formatLastReceived(ts) {
   if (!ts) return "-";
@@ -61,6 +62,7 @@ export default function TopBanner({
 }) {
   const [editingCitiBalance, setEditingCitiBalance] = useState(false);
   const [citiBalanceDraft, setCitiBalanceDraft] = useState("");
+  const localTemperature = useLocalTemperature(authInfo?.role !== "family");
   const todayLabel = useMemo(() => {
     return new Intl.DateTimeFormat("en-US", {
       month: "short",
@@ -135,6 +137,16 @@ export default function TopBanner({
         </div>
 
         <div className="top-banner-status">
+          {localTemperature?.available && (
+            <span className="top-banner-auth" title={`${localTemperature.source} · ${localTemperature.stationName || localTemperature.stationId} · Observed ${temperatureObservationTime(localTemperature.observedAt)}`}>
+              Local {Math.round(localTemperature.temperatureF)}°F{localTemperature.stale && " (last reading)"}
+            </span>
+          )}
+          {authInfo?.role !== "family" && !localTemperature?.available && (
+            <span className="top-banner-auth" title="Waiting for a local weather observation">
+              Local —°F
+            </span>
+          )}
           {authInfo?.authEnforced === false && (
             <span className="top-banner-auth top-banner-auth--bypass">
               Auth bypassed (local dev)

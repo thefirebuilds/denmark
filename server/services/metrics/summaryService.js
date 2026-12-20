@@ -7,7 +7,7 @@ const pool = require("../../db");
 const { summarizeTollInvoices } = require("../tollInvoiceTotals");
 const { getTollSettlementPolicy, settlementState, QUIET_HOURS, BUFFER_HOURS } = require('../tolls/settlementWindow');
 const {
-  countGuestRatings,
+  auditGuestRatings,
   getCalendarDaysInRange,
   getDateRange,
   getExpenseTotal,
@@ -1284,7 +1284,7 @@ async function getSummaryMetrics(rangeKey = "30d") {
 
   try {
     const trips = await fetchTripsInRange(client, startDate, endDate);
-    const guestRatings = countGuestRatings(trips, startDate, endDate);
+    const guestRatings = auditGuestRatings(trips, startDate, endDate);
     const previousTrips = previousRange.startDate
       ? await fetchTripsInRange(client, previousRange.startDate, previousRange.endDate)
       : [];
@@ -1306,6 +1306,21 @@ async function getSummaryMetrics(rangeKey = "30d") {
       endDate
     );
     const expenses = await fetchExpensesInRange(client, startDate, endDate);
+    const lifetimeEnd = getDateRange("all").endDate;
+    const [lifetimeTrips, lifetimeExpenses] = await Promise.all([
+      key === "all" ? trips : fetchTripsInRange(client, null, lifetimeEnd),
+      key === "all" ? expenses : fetchExpensesInRange(client, null, lifetimeEnd),
+    ]);
+    const completedLifetimeTrips = lifetimeTrips.filter(trip =>
+      !trip.deleted_at && !trip.canceled_at &&
+      !["canceled", "cancelled"].includes(String(trip.trip_status || "").toLowerCase()) &&
+      !["canceled", "cancelled"].includes(String(trip.workflow_stage || "").toLowerCase()) &&
+      Date.parse(trip.trip_end) <= Date.now()
+    );
+    const lifetimeCleaning = lifetimeExpenses.filter(isCleaningExpense)
+      .reduce((sum, expense) => sum + getExpenseTotal(expense), 0);
+    const lifetimeExpenseTotal = lifetimeExpenses.reduce((sum, expense) => sum + getExpenseTotal(expense), 0);
+    const lifetimeTripMiles = lifetimeTrips.reduce((sum, trip) => sum + getTripMiles(trip), 0);
     const previousExpenses = previousRange.startDate
       ? await fetchExpensesInRange(
           client,
@@ -1778,6 +1793,9 @@ for (const charge of matchedTollCharges) {
       trip_count_prorated: roundNumber(tripCountProrated, 2),
       guest_ratings_received: guestRatings.received,
       guest_ratings_open: guestRatings.open,
+      guest_ratings_outstanding: guestRatings.outstanding,
+      cleaning_cost_per_trip_all_time: completedLifetimeTrips.length ? roundMoney(lifetimeCleaning / completedLifetimeTrips.length) : null,
+      expense_per_trip_mile_all_time: lifetimeTripMiles > 0 ? roundMoney(lifetimeExpenseTotal / lifetimeTripMiles) : null,
       trip_miles: roundNumber(tripMiles, 1),
       trip_length_distribution: tripLengthDistribution,
 
