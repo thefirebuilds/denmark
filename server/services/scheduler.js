@@ -864,7 +864,7 @@ function startScheduler() {
     operationsForecastIntervalHandle = scheduleIntervalTask("operationsForecast", 30 * 60000, 4 * 60000, async () => {
       if (shouldDeferForDbPressure("operationsForecast", "interval")) return;
       const { getForecast } = require("./metrics/operationsForecastService");
-      await getForecast(pool, { horizon: "14d", period: "90" });
+      await getForecast(pool, { horizon: "14d", period: "all" });
     });
   }
   if (!publicAvailabilityCheckIntervalHandle) {

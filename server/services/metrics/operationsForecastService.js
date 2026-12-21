@@ -2,11 +2,11 @@ const { Worker, isMainThread, parentPort, workerData } = require("node:worker_th
 const { createHash } = require("node:crypto");
 const { DateTime } = require("luxon");
 const { isNonOwnedVehicle } = require("../vehicles/nonOwnedVehicles");
-const { runForecast, normalizeConfig, defaults, ACTIVITIES, HORIZONS, PERIODS, ZONE, bounds } = require("./operationsForecastEngine");
+const { runForecast, backtestForecast, normalizeConfig, defaults, ACTIVITIES, HORIZONS, PERIODS, ZONE, bounds } = require("./operationsForecastEngine");
 
 if (!isMainThread) {
   try {
-    parentPort.postMessage({ result: runForecast(workerData.input, workerData.options) });
+    parentPort.postMessage({ result: workerData.options.backtest ? backtestForecast(workerData.input) : runForecast(workerData.input, workerData.options) });
   } catch (error) {
     parentPort.postMessage({ error: error.message, statusCode: error.statusCode });
   }
@@ -14,7 +14,7 @@ if (!isMainThread) {
 
 const SETTINGS_KEY = "metrics.operationsForecast.config";
 const CACHE_AGE = 30 * 60000;
-const VERSION = 3;
+const VERSION = 4;
 let schema;
 const running = new Map();
 const refreshFailures = new Map();
@@ -100,12 +100,20 @@ async function inputs(db, now) {
     `),
     db.query(`
       WITH booking AS (
-        SELECT DISTINCT ON (reservation_id) reservation_id, message_timestamp AS booked_at, trip_start, trip_end
+        SELECT DISTINCT ON (reservation_id) reservation_id, message_timestamp AS booked_at, trip_start, trip_end, pickup_location, return_location
         FROM messages WHERE message_type = 'trip_booked' AND reservation_id IS NOT NULL
           AND message_timestamp IS NOT NULL ORDER BY reservation_id, message_timestamp, id
       ), changes AS (
         SELECT reservation_id, count(*) > 0 AS changed, max(trip_end) AS max_end
         FROM messages WHERE message_type = 'trip_changed' AND reservation_id IS NOT NULL GROUP BY reservation_id
+      ), versions AS (
+        SELECT reservation_id, jsonb_agg(jsonb_build_object('at', message_timestamp, 'start', trip_start, 'end', trip_end,
+          'pickup', pickup_location, 'return', return_location) ORDER BY message_timestamp, id) AS booking_versions
+        FROM messages WHERE message_type IN ('trip_booked','trip_changed') AND reservation_id IS NOT NULL
+          AND message_timestamp IS NOT NULL GROUP BY reservation_id
+      ), cancellations AS (
+        SELECT reservation_id, min(message_timestamp) AS cancellation_observed_at FROM messages
+        WHERE message_type IN ('trip_canceled','trip_cancelled') AND reservation_id IS NOT NULL GROUP BY reservation_id
       ), starts AS (
         SELECT trip_id, min(changed_at) AS started_at FROM trip_stage_history
         WHERE next_stage = 'in_progress' AND changed_by IN ('system:dimo','system:bouncie','system:telemetry') GROUP BY trip_id
@@ -115,6 +123,8 @@ async function inputs(db, now) {
         COALESCE(NULLIF(TRIM(t.pickup_location),''), locations.pickup_location) AS pickup_location,
         COALESCE(NULLIF(TRIM(t.return_location),''), locations.return_location) AS return_location,
         booking.booked_at, booking.trip_start AS original_start, booking.trip_end AS original_end, changes.changed,
+        booking.pickup_location AS original_pickup, booking.return_location AS original_return, versions.booking_versions,
+        cancellations.cancellation_observed_at,
         changes.max_end > booking.trip_end AS extended, starts.started_at
       FROM trips t
       LEFT JOIN LATERAL (
@@ -137,6 +147,8 @@ async function inputs(db, now) {
       ) v ON true
       LEFT JOIN booking ON booking.reservation_id = t.reservation_id
       LEFT JOIN changes ON changes.reservation_id = t.reservation_id
+      LEFT JOIN versions ON versions.reservation_id = t.reservation_id
+      LEFT JOIN cancellations ON cancellations.reservation_id = t.reservation_id
       LEFT JOIN starts ON starts.trip_id = t.id
       LEFT JOIN LATERAL (
         SELECT NULLIF(TRIM(m.pickup_location),'') AS pickup_location, NULLIF(TRIM(m.return_location),'') AS return_location
@@ -202,7 +214,7 @@ function calculate(input, options) {
   });
 }
 
-function validateRequest({ horizon = "14d", period = "90" } = {}) {
+function validateRequest({ horizon = "14d", period = "all" } = {}) {
   if (!HORIZONS.includes(horizon) || !PERIODS.includes(period)) throw invalid("Invalid forecast or history horizon.");
   return { horizon, period };
 }
@@ -320,7 +332,11 @@ async function briefing(db, id, { refresh = false, fetchImpl = fetch } = {}) {
     WHERE id < $1 AND horizon = $2 AND history_period = $3 ORDER BY id DESC LIMIT 1`, [id, forecast.horizon, forecast.period]);
   const payload = {
     executive: forecast.executive, previous: previous.rows[0]?.executive, coverage: forecast.coverage,
-    days: forecast.daily.map(({ date, expected, capacity, over, conflict, airport }) => ({ date, expected, capacity, over, conflict, airport })),
+    days: forecast.daily.map(({ date, expected, capacity, over, conflict, airport, additional, committedDepartures,
+      additionalDepartures, additionalReturns, additionalAirportDeliveries, historicalLabor, demandDrivers, holiday, percentiles }) => ({
+      date, expected, capacity, over, conflict, airport, additional, committedDepartures, additionalDepartures, additionalReturns,
+      additionalAirportDeliveries, historicalLabor, demandDrivers, holiday, p90: percentiles[90],
+    })),
     surge: forecast.surge, consolidation: forecast.consolidation.map(item => ({ at: item.at, minutes: item.potentialMinutes })),
     flexible: forecast.timeline.filter(item => !item.fixed && item.conflict).slice(0, 10)
       .map(item => ({ activity: item.activity, earliest: item.earliest, deadline: item.deadline, minutes: item.minutes })),
@@ -359,7 +375,7 @@ async function accuracy(db) {
   await ensureSchema(db);
   const [{ rows: reports }, { rows: operations }] = await Promise.all([
     db.query(`SELECT DISTINCT ON (horizon, (calculated_at AT TIME ZONE 'America/Chicago')::date)
-      horizon, calculated_at, forecast FROM operations_forecast_snapshots WHERE history_period = '90'
+      horizon, calculated_at, forecast FROM operations_forecast_snapshots WHERE history_period IN ('90','all')
       ORDER BY horizon, (calculated_at AT TIME ZONE 'America/Chicago')::date, calculated_at DESC`),
     db.query(`SELECT t.id, t.trip_start, t.trip_end, t.returned_at, t.workflow_stage, t.closed_out, t.canceled_at,
         COALESCE(v.nickname, t.vehicle_name) AS vehicle_name, booking.booked_at
@@ -431,7 +447,7 @@ async function accuracy(db) {
     }
     result.set(report.horizon, stats);
   }
-  return [...result].map(([horizon, value]) => {
+  const saved = [...result].map(([horizon, value]) => {
     const perForecast = ["departureError", "returnError", "departureBias", "returnBias", "committedError", "weekdayError", "exposureError"];
     const perMeasuredDay = ["measuredError", "measuredBias", "coverage", "capacityAccuracy"];
     return { horizon, count: value.count, measuredDays: value.measuredDays,
@@ -439,6 +455,13 @@ async function accuracy(db) {
       ...Object.fromEntries(perMeasuredDay.map(key => [key, value.measuredDays ? value[key] / value.measuredDays : null])),
       surgeBrier: value.surgeCount ? value.surgeBrier / value.surgeCount : null };
   });
+  if (!running.has("accuracy")) {
+    if (running.size >= 2) throw invalid("Forecast workers are busy. Try again shortly.", 503);
+    const work = inputs(db, now).then(input => calculate(input, { backtest: true })).finally(() => running.delete("accuracy"));
+    running.set("accuracy", work);
+  }
+  const backtest = await running.get("accuracy");
+  return { saved, backtest };
 }
 
 module.exports = { getForecast, getMetadata, saveSettings, recordLabor, compareScenario, briefing, accuracy };

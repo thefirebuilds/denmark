@@ -1,9 +1,10 @@
 const { DateTime } = require("luxon");
+const { buildDemandSampler } = require("./historicalDemand");
 
 const ZONE = "America/Chicago";
 const HOUR = 3600000;
 const SLOT = 15 * 60000;
-const HORIZONS = ["today", "48h", "7d", "14d", "30d"];
+const HORIZONS = ["today", "48h", "7d", "14d", "30d", "60d", "90d"];
 const PERIODS = ["30", "90", "180", "365", "all"];
 const ACTIVITIES = {
   returnInspection: ["Return inspection and photography", 15, 1, "return"],
@@ -301,20 +302,25 @@ function allocateWork(work, calendar, contingency, capture = false) {
 function runForecast(input, options = {}) {
   const now = Number(input.now);
   const horizon = options.horizon || "14d";
-  const period = options.period || "90";
+  const period = options.period || "all";
   check(HORIZONS.includes(horizon) && PERIODS.includes(period), "Invalid forecast or history horizon.");
   const config = normalizeConfig(input.config);
   const scenario = options.scenario || {};
   const cleaned = new Set((scenario.cleaned || []).map(String));
   const snoozed = new Set((scenario.snoozed || []).map(String));
   const scenarioConfig = scenario.config ? normalizeConfig({ ...config, ...scenario.config }) : config;
-  const learned = summarizeActuals(input.actuals || []);
+  const learned = summarizeActuals((input.actuals || []).filter(row => timestamp(row.worked_at) <= now));
   const trips = normalizeTrips(input.trips);
   const vehicles = input.vehicles.map(vehicle => ({ ...vehicle, id: String(vehicle.id) }));
+  const fleetSize = vehicles.filter(vehicle => vehicle.eligible).length;
   const overdue = new Set(trips.filter(trip => !trip.canceled && !trip.closed_out &&
     trip.workflow_stage === "in_progress" && trip.end <= now && !Number.isFinite(trip.actualEnd)).map(trip => trip.vehicle_id));
   const eligible = vehicles.filter(vehicle => vehicle.eligible && !vehicle.blocked && !overdue.has(vehicle.id) && !snoozed.has(vehicle.id) &&
-    scenarioConfig.listingRules[vehicle.id]?.confirmed && !scenarioConfig.listingRules[vehicle.id].snoozed);
+    !scenarioConfig.listingRules[vehicle.id]?.snoozed);
+  const inferredRules = eligible.filter(vehicle => !scenarioConfig.listingRules[vehicle.id]?.confirmed).length;
+  const listingRules = new Map(eligible.map(vehicle => [vehicle.id, scenarioConfig.listingRules[vehicle.id]?.confirmed
+    ? scenarioConfig.listingRules[vehicle.id]
+    : { advanceHours: 0, minHours: 0, maxHours: Infinity, bufferHours: 0, airport: true, blackoutDates: [] }]));
   const returnedStages = new Set(["check_in", "turnaround", "awaiting_expenses", "complete"]);
   const pending = trips.filter(trip => !trip.canceled && trip.end > now &&
     !Number.isFinite(trip.actualEnd) && !trip.closed_out && !returnedStages.has(trip.workflow_stage));
@@ -331,14 +337,14 @@ function runForecast(input, options = {}) {
     !pending.some(trip => trip.vehicle_id === vehicle.id));
   const end = bounds(now, horizon);
   const weekEnd = bounds(now, "7d");
-  const simulationEnd = Math.max(end, weekEnd, now + 168 * HOUR);
+  const simulationEnd = Math.max(end, weekEnd, now + 168 * HOUR) + scenarioConfig.prepHours * HOUR;
   const calendar = prepareCalendar(now, simulationEnd, scenarioConfig);
   calendar.reportEnd = end;
   const visibleDays = calendar.days.filter(day => day.start < end);
   const history = historyAnalysis({ trips, vehicles, now, period, config, learned });
-  const departureSamples = history.samples.reduce((total, day) => total + day.launches.length, 0);
-  const demandModel = history.samples.length < 14 ? null :
-    history.lead.count >= 5 ? "bookings" : departureSamples >= 5 ? "weekday_departures" : null;
+  const departureSamples = history.samples.reduce((total, day) => total + day.launches.filter(trip => (trip.actualEnd || trip.end) <= now).length, 0);
+  const demandModel = history.samples.length < 14 || departureSamples < 5 ? null :
+    history.lead.count >= 5 ? "bookings" : "weekday_departures";
   const adequate = demandModel !== null;
   const usesDepartures = demandModel === "weekday_departures";
   const exposureKnown = history.samples.some(day => day.exposure > 0);
@@ -376,21 +382,32 @@ function runForecast(input, options = {}) {
   }
   const committed = allocateWork(buildWork(plan), calendar, scenarioConfig.contingencyMinutes, true);
   const samples = visibleDays.map(() => ({ labor: [], hourly: [], extra: 0, travel: 0, departures: 0, returns: 0,
-    airport: 0, over: 0, conflicts: 0 }));
+    airport: 0, over: 0, conflicts: 0, additionalDepartures: 0, additionalReturns: 0, additionalAirport: 0, additionalAirportDeliveries: 0,
+    bookings: 0, potential: 0, scheduled: 0, conditional: 0 }));
   const surgeWindows = [24, 48, 72, 168];
   const surge = surgeWindows.map(hours => ({ hours, thresholds: [0, 0, 0, 0], all: 0, bookings: 0 }));
   const distribution = new Map();
   const vehicleTotals = new Map(eligible.map(vehicle => [vehicle.id, { booked: 0, departed: 0, minutes: 0 }]));
   const week = [];
   let illustrative = [];
-  let weekTravel = 0, departureVolume = 0;
-  const workOrigins = calendar.days.map(day => {
-    const recent = history.samples.filter(sample => sample.weekday === day.weekday).slice(-26);
-    return recent.length >= 3 ? recent : history.samples.slice(-180);
-  });
+  let weekTravel = 0, weekAdditional = 0, departureVolume = 0;
+  const hasLaunchExposure = history.samples.some(day => day.launchExposure > 0);
+  const demandDays = hasLaunchExposure ? history.samples.filter(day => day.launchExposure > 0 || day.launches.length > 0) : history.samples;
+  const sampler = buildDemandSampler(demandDays, { observations: day => day.launches, exposure: day => day.launchExposure });
+  const leadTimes = history.samples.flatMap(day => day.bookings.map(trip => trip.requestedStart - trip.booked));
+  // Booking arrivals today can generate departures beyond the displayed workload horizon.
+  const bookingLookaheadDays = usesDepartures ? 0 : Math.min(365, Math.ceil(quantile(leadTimes, 0.95) / (24 * HOUR)));
+  const demandEnd = simulationEnd + bookingLookaheadDays * 24 * HOUR;
+  const forecastDays = [...calendar.days];
+  for (let date = local(calendar.days.at(-1).start).plus({ days: 1 }); date.toMillis() < demandEnd; date = date.plus({ days: 1 })) {
+    forecastDays.push({ start: date.toMillis(), weekday: date.weekday, date: date.toISODate() });
+  }
+  const workOrigins = forecastDays.map(day => sampler.forDay(day));
+  const committedByDay = forecastDays.map(day => pending.filter(trip => trip.start >= Math.max(day.start, now) &&
+    trip.start < local(day.start).plus({ days: 1 }).toMillis()).length);
   const vehicleDemand = new Map();
   for (const sample of history.samples.slice(-180)) {
-    for (const trip of usesDepartures ? sample.launches : sample.bookings) vehicleDemand.set(trip.vehicle_id, (vehicleDemand.get(trip.vehicle_id) || 0) + 1);
+    for (const trip of sample.launches) vehicleDemand.set(trip.vehicle_id, (vehicleDemand.get(trip.vehicle_id) || 0) + 1);
   }
   const averageDemand = Math.max(1, mean(eligible.map(vehicle => vehicleDemand.get(vehicle.id) || 0)));
   const cancellation = config.useHistoricalCancellation && history.reservations >= 20
@@ -398,41 +415,44 @@ function runForecast(input, options = {}) {
   const seed = options.seed ?? 63523583;
   const blackoutCache = new Map();
   for (const vehicle of eligible) {
-    blackoutCache.set(vehicle.id, scenarioConfig.listingRules[vehicle.id].blackoutDates.map(date => {
+    blackoutCache.set(vehicle.id, listingRules.get(vehicle.id).blackoutDates.map(date => {
       const value = DateTime.fromISO(date, { zone: ZONE });
       return [value.toMillis(), value.plus({ days: 1 }).toMillis()];
     }));
   }
   const eventHours = new Map(calendar.slots.map((slot, index) => [calendar.first + index * SLOT, slot.hour]));
-  for (let iteration = 0; iteration < scenarioConfig.iterations; iteration++) {
+  // Keep long-horizon reports within the worker's memory and latency budget.
+  const n = Math.min(scenarioConfig.iterations, Math.max(100, Math.floor(60000 / forecastDays.length)));
+  for (let iteration = 0; iteration < n; iteration++) {
     const random = randomSource(seed + Math.imul(iteration, 2654435761));
     const workRandom = randomSource((seed ^ 0x9e3779b9) + Math.imul(iteration, 1597334677));
     const additions = [];
     const available = new Map(eligible.map(vehicle => [vehicle.id, [...(intervals.get(vehicle.id) || [])]]));
-    if (adequate && eligible.length) {
-      for (let dayIndex = 0; dayIndex < calendar.days.length; dayIndex++) {
-        const candidates = workOrigins[dayIndex];
-        const sample = candidates[Math.floor(random() * candidates.length)];
+    if (adequate && fleetSize && !options.committedOnly) {
+      for (let dayIndex = 0; dayIndex < forecastDays.length; dayIndex++) {
+        const sample = workOrigins[dayIndex].draw(random);
         if (!sample) continue;
-        const day = calendar.days[dayIndex];
-        const atDay = Math.max(now, day.start);
-        const idleCount = eligible.filter(vehicle => !available.get(vehicle.id).some(([start, finish]) => start <= atDay && finish > atDay + 24 * HOUR)).length;
-        const exposure = usesDepartures ? sample.launchExposure : sample.exposure;
-        const multiplier = exposure > 0 ? Math.min(2, idleCount / exposure) : 1;
-        const observations = usesDepartures ? sample.launches : sample.bookings;
+        const day = forecastDays[dayIndex];
+        const multiplier = sample.launchExposure > 0 ? fleetSize / sample.launchExposure : 1;
+        const observations = sample.launches;
         const volume = observations.length * multiplier;
-        const count = Math.min(eligible.length * 2, Math.floor(volume) + Number(random() < volume % 1));
-        for (let booking = 0; booking < count; booking++) {
+        const total = Math.floor(volume) + Number(random() < volume % 1);
+        // A historical day represents total launch demand, including bookings already secured.
+        const count = Math.max(0, total - committedByDay[dayIndex]);
+        let remaining = count;
+        for (let booking = 0; booking < total && remaining > 0; booking++) {
           const draw = observations[Math.floor(random() * observations.length)];
-          const created = usesDepartures ? null : day.start + Math.floor((draw.booked - sample.start) / SLOT) * SLOT;
-          const start = usesDepartures
-            ? day.start + Math.floor(((draw.actualStart || draw.start) - sample.start) / SLOT) * SLOT
-            : created + Math.ceil((draw.requestedStart - draw.booked) / SLOT) * SLOT;
-          const duration = usesDepartures ? (draw.actualEnd || draw.end) - (draw.actualStart || draw.start) : draw.requestedEnd - draw.requestedStart;
+          const start = day.start + Math.floor(((draw.actualStart || draw.start) - sample.start) / SLOT) * SLOT;
+          const lead = Number.isFinite(draw.booked) && draw.requestedStart >= draw.booked
+            ? draw.requestedStart - draw.booked : leadTimes[Math.floor(random() * leadTimes.length)];
+          const created = usesDepartures ? null : start - (Number.isFinite(lead) ? lead : 0);
+          const duration = (draw.actualEnd || draw.end) - (draw.actualStart || draw.start);
           const finish = start + Math.ceil(duration / SLOT) * SLOT;
-          if (usesDepartures ? start < now || start >= simulationEnd : created < now || created >= simulationEnd) continue;
+          if (start < now || start >= demandEnd || (created !== null && created < now)) continue;
+          remaining--;
+          if (samples[dayIndex]) samples[dayIndex].potential++;
           const compatible = eligible.filter(vehicle => {
-            const rule = scenarioConfig.listingRules[vehicle.id];
+            const rule = listingRules.get(vehicle.id);
             return start - (created ?? now) >= rule.advanceHours * HOUR &&
               finish - start >= rule.minHours * HOUR && finish - start <= rule.maxHours * HOUR &&
               ((!draw.departureAirport && !draw.returnAirport) || rule.airport) &&
@@ -448,8 +468,8 @@ function runForecast(input, options = {}) {
           const vehicle = compatible.find((_, index) => (chance -= weights[index]) < 0) || compatible.at(-1);
           available.get(vehicle.id).push([start, finish]);
           const trip = { vehicle_id: vehicle.id, vehicle_name: vehicle.name,
-            pickup_location: draw.departureAirport ? "Airport" : "Local",
-            return_location: draw.returnAirport ? "Airport" : "Local",
+            pickup_location: draw.pickup_location || (draw.departureAirport ? "Airport" : "Local"),
+            return_location: draw.return_location || (draw.returnAirport ? "Airport" : "Local"),
             departureAirport: draw.departureAirport, returnAirport: draw.returnAirport };
           additions.push({ vehicle, created, start, finish, trip });
         }
@@ -470,11 +490,16 @@ function runForecast(input, options = {}) {
     let weeklyMinutes = 0;
     for (let i = 0; i < result.length; i++) {
       const outcome = allocation.reportDays[i];
-      if (calendar.days[i].start < weekEnd) { weeklyMinutes += result[i].total; weekTravel += result[i].airportTravel; }
+      if (calendar.days[i].start < weekEnd) {
+        weeklyMinutes += result[i].total;
+        weekTravel += result[i].airportTravel;
+        weekAdditional += result[i].additional;
+      }
       const bucket = samples[i];
       if (!bucket) continue;
       bucket.labor.push(outcome.total / 60); bucket.hourly.push(outcome.hours);
       bucket.extra += outcome.additional; bucket.travel += outcome.travel;
+      bucket.scheduled += outcome.fixed; bucket.conditional += outcome.conditional;
       bucket.over += Number(outcome.total > calendar.days[i].capacity * 60);
       bucket.conflicts += Number(outcome.conflict);
     }
@@ -485,6 +510,16 @@ function runForecast(input, options = {}) {
       if (!sample || event.at >= end || event.outstanding) continue;
       sample[event.phase === "departure" ? "departures" : "returns"]++;
       if (event.airport) sample.airport++;
+      if (event.predicted) {
+        sample[event.phase === "departure" ? "additionalDepartures" : "additionalReturns"]++;
+        if (event.airport) sample.additionalAirport++;
+        if (event.airport && event.phase === "departure") sample.additionalAirportDeliveries++;
+      }
+    }
+    for (const addition of additions) {
+      if (addition.created === null) continue;
+      const index = calendar.index(addition.created);
+      if (samples[index] && addition.created < end) samples[index].bookings++;
     }
     const selected = additions.filter(item => item.start < end);
     if (!illustrative.length && selected.length) {
@@ -508,12 +543,19 @@ function runForecast(input, options = {}) {
       bucket.all += Number(predictionIdle.length > 0 && predictionIdle.every(vehicle => departures.some(item => item.vehicle.id === vehicle.id)));
     });
   }
-  const n = scenarioConfig.iterations;
   const daily = visibleDays.map((day, i) => {
     const sample = samples[i], original = committed.reportDays[i];
-    const confidence = !adequate || !eligible.length ? "Committed only" : history.lead.count < 30 || !exposureKnown ? "Limited" : "Moderate";
+    const confidence = !adequate ? "Committed only" : !eligible.length ? "No feasible vehicles" : history.lead.count < 30 || !exposureKnown || inferredRules ? "Limited" : "Moderate";
     return { ...day, confirmed: round(original.fixed / 60), conditional: round(original.conditional / 60),
       additional: round(sample.extra / n / 60), expected: round(mean(sample.labor)),
+      expectedScheduled: round(sample.scheduled / n / 60), expectedConditional: round(sample.conditional / n / 60),
+      additionalDepartures: round(sample.additionalDepartures / n), additionalReturns: round(sample.additionalReturns / n),
+      additionalAirport: round(sample.additionalAirport / n), additionalBookings: usesDepartures ? null : round(sample.bookings / n),
+      additionalAirportDeliveries: round(sample.additionalAirportDeliveries / n),
+      unconstrainedDepartures: round(sample.potential / n), committedDepartures: committedByDay[i],
+      historicalDepartures: round(workOrigins[i].rate * (hasLaunchExposure ? fleetSize : 1)),
+      demandDrivers: workOrigins[i].sources, holiday: workOrigins[i].holiday,
+      historicalLabor: history.weekdays[day.weekday - 1].average,
       percentiles: Object.fromEntries([10, 50, 75, 90, 95].map(p => [p, round(quantile(sample.labor, p / 100))])),
       departures: round(sample.departures / n), returns: round(sample.returns / n), airport: round(sample.airport / n),
       travel: round(sample.travel / n / 60), active: round((mean(sample.labor) - sample.travel / n / 60)), over: sample.over / n, conflict: sample.conflicts / n, confidence,
@@ -528,7 +570,7 @@ function runForecast(input, options = {}) {
     const next = entries.map(([a]) => a).filter(a => a > now).sort((a, b) => a - b)[0];
     const last = trips.filter(trip => trip.vehicle_id === vehicle.id && !trip.canceled && (trip.actualEnd || trip.end) <= now)
       .reduce((latest, trip) => Math.max(latest, trip.actualEnd || trip.end), 0);
-    const rule = scenarioConfig.listingRules[vehicle.id];
+    const rule = listingRules.get(vehicle.id) || scenarioConfig.listingRules[vehicle.id];
     const totals = vehicleTotals.get(vehicle.id);
     const ready = vehicle.blocked ? "Maintenance or unavailable" : snoozed.has(vehicle.id) || rule?.snoozed ? "Snoozed" : isRented ? "Rented" :
       cleaned.has(vehicle.id) ? "Ready in scenario" : vehicle.needs_cleaning ? "Needs cleaning" : vehicle.needs_fuel ? "Needs refueling" :
@@ -550,27 +592,130 @@ function runForecast(input, options = {}) {
   const historical = { ...history };
   delete historical.samples;
   return { generatedAt: new Date(now).toISOString(), horizon, period, scenario: Boolean(options.scenario), seed, iterations: n,
-    daily, fleet, history: historical, actuals: learned, activities: ACTIVITIES,
-    timeline: committed.planned.filter(item => item.at < end).sort((a, b) => (a.assigned ?? a.earliest) - (b.assigned ?? b.earliest)),
+    daily, fleet, history: { ...historical, demandValidation: sampler.scores }, actuals: learned, activities: ACTIVITIES,
+    timeline: committed.planned.filter(item => (item.assigned ?? item.earliest) < end).sort((a, b) => (a.assigned ?? a.earliest) - (b.assigned ?? b.earliest)),
     committedDepartures: plan.filter(item => item.phase === "departure" && item.at < end).map(({ at, tripId }) => ({ at, tripId })),
     illustrative: illustrative.sort((a, b) => (a.assigned ?? a.earliest) - (b.assigned ?? b.earliest)),
     consolidation: consolidation.filter(item => item.at < end), distribution: [...distribution].sort(([a], [b]) => a - b).map(([count, total]) => [count, total / n]),
     surge: surge.map(bucket => ({ ...bucket, thresholds: bucket.thresholds.map(value => value / n), all: bucket.all / n, bookings: usesDepartures ? null : round(bucket.bookings / n) })),
     executive: { expected: round(mean(week)), p90: round(quantile(week, 0.9)),
+      additional: round(weekAdditional / n / 60),
       committed: round(committed.results.filter((_, i) => calendar.days[i].start < weekEnd).reduce((sum, day) => sum + day.fixed + day.conditional, 0) / 60),
       idle: unbookedIdle.length, airportHours: round(weekTravel / n / 60), departureVolume: round(departureVolume / n),
       busiest: daily.reduce((a, b) => !a || b.expected > a.expected ? b : a, null)?.date,
       riskiest: daily.reduce((a, b) => !a || Math.max(b.over, b.conflict) > Math.max(a.over, a.conflict) ? b : a, null)?.date,
       violations: daily.filter(day => day.over >= 0.5).length, conflicts: daily.filter(day => day.conflict >= 0.5).length },
     coverage: { adequate, demandModel, departureSamples, exposureKnown, eligible: eligible.length, predictionIdle: predictionIdle.length,
-      sample: history.lead.count, cancellation,
+      sample: history.lead.count, cancellation, inferredRules, censoredHistoryDays: history.samples.length - demandDays.length, bookingLookaheadDays,
       missingLocations: plan.filter(event => event.at < end && !event.outstanding && !event.location).length,
       unlinked: pending.filter(trip => !trip.vehicle_id && trip.start < end).length,
-      predictionAvailable: adequate && eligible.length > 0 },
+      predictionAvailable: adequate },
   };
 }
 
-module.exports = { runForecast, normalizeConfig, defaults, ACTIVITIES, HORIZONS, PERIODS, ZONE, quantile, bounds };
+function reconstructTrips(rows, cutoff) {
+  return rows.flatMap(row => {
+    const booked = timestamp(row.booked_at);
+    const end = timestamp(row.returned_at || row.trip_end);
+    if (!Number.isFinite(booked)) {
+      // Undated reservations are useful only after their observed rental has ended.
+      return end < cutoff ? [row] : [];
+    }
+    if (booked > cutoff) return [];
+    const canceledAt = timestamp(row.canceled_at || row.cancellation_observed_at);
+    if (Number.isFinite(canceledAt) && canceledAt <= cutoff) return [];
+    // For a future trip with an undated cancellation, its final status was not known at the cutoff.
+    if (!Number.isFinite(canceledAt) && /cancel/i.test(`${row.status} ${row.workflow_stage}`) && end < cutoff) return [row];
+    const versions = (row.booking_versions || []).filter(version => timestamp(version.at) <= cutoff);
+    const latest = versions.reduce((state, version) => ({ ...state, ...Object.fromEntries(Object.entries(version).filter(([, value]) => value != null && value !== "")) }), {});
+    const start = latest.start || row.original_start;
+    const finish = latest.end || row.original_end;
+    if (!start || !finish) return end < cutoff ? [row] : [];
+    const returned = timestamp(row.returned_at) <= cutoff ? row.returned_at : null;
+    return [{ ...row, trip_start: start, trip_end: finish, returned_at: returned,
+      started_at: timestamp(row.started_at) <= cutoff ? row.started_at : null,
+      pickup_location: latest.pickup || row.original_pickup || null,
+      return_location: latest.return || row.original_return || null,
+      canceled_at: null, status: null, closed_out: false,
+      changed: versions.length > 1, extended: timestamp(finish) > timestamp(row.original_end),
+      workflow_stage: returned ? "complete" : null }];
+  });
+}
+
+function backtestForecast(input) {
+  const now = Number(input.now);
+  const leads = [1, 3, 7, 14, 30];
+  const dates = input.trips.map(row => timestamp(row.trip_start)).filter(Number.isFinite);
+  const first = Math.min(...dates);
+  const config = { ...input.config, iterations: 100, listingRules: {}, overrides: {}, autoLearn: false, useHistoricalCancellation: false };
+  const results = leads.map(lead => ({ lead, count: 0, departureError: 0, departureBias: 0, returnError: 0, committedError: 0,
+    bookingError: 0, bookingBias: 0, bookingDays: 0, laborError: 0, laborBias: 0, committedLaborError: 0, capacityAccuracy: 0, committedCapacityAccuracy: 0,
+    p90Coverage: 0, measuredDays: 0, measuredError: 0, measuredP90Coverage: 0 }));
+  const complete = normalizeTrips(input.trips).filter(trip => !trip.canceled);
+  let usableOrigins = 0;
+  // One simulation per origin, scored at five lead times. Every training cutoff precedes its test dates.
+  for (let offset = 32; offset <= 32 + 7 * 14; offset += 14) {
+    const cutoff = local(now).startOf("day").minus({ days: offset }).toMillis();
+    if (cutoff - first < 14 * 24 * HOUR) continue;
+    const known = reconstructTrips(input.trips, cutoff);
+    const vehicles = input.vehicles.flatMap(vehicle => {
+      const observed = known.some(trip => String(trip.vehicle_id) === String(vehicle.id));
+      const acquired = timestamp(vehicle.onboarding_date);
+      const retired = timestamp(vehicle.retired_at);
+      if (!(Number.isFinite(acquired) ? acquired <= cutoff : observed) || (Number.isFinite(retired) && retired <= cutoff)) return [];
+      return [{ ...vehicle, eligible: true, blocked: false, ready: false, needs_cleaning: false, needs_fuel: false, needs_inspection: false }];
+    });
+    const actuals = (input.actuals || []).filter(row => timestamp(row.worked_at) < cutoff);
+    const forecast = runForecast({ now: cutoff, vehicles, trips: known, actuals, config }, { horizon: "60d", period: "all" });
+    if (!forecast.coverage.adequate) continue;
+    usableOrigins++;
+    const realized = complete.filter(trip => (trip.actualEnd || trip.end) > cutoff && (trip.actualStart || trip.start) < cutoff + 32 * 24 * HOUR)
+      .map(trip => ({ ...trip, trip_start: new Date(trip.actualStart || trip.start).toISOString(),
+        trip_end: new Date(trip.actualEnd || trip.end).toISOString(), workflow_stage: null, closed_out: false, returned_at: null, started_at: null }));
+    const actualSchedule = runForecast({ now: cutoff, vehicles, trips: realized, config }, { horizon: "60d", period: "all", committedOnly: true });
+    for (const stats of results) {
+      const day = forecast.daily[stats.lead];
+      const actual = actualSchedule.daily[stats.lead];
+      if (!day || !actual) continue;
+      const departures = complete.filter(trip => local(trip.actualStart || trip.start).toISODate() === day.date).length;
+      const returns = complete.filter(trip => local(trip.actualEnd || trip.end).toISODate() === day.date).length;
+      const bookings = complete.filter(trip => Number.isFinite(trip.booked) && local(trip.booked).toISODate() === day.date).length;
+      stats.count++;
+      stats.departureError += Math.abs(day.departures - departures);
+      stats.departureBias += day.departures - departures;
+      stats.returnError += Math.abs(day.returns - returns);
+      stats.committedError += Math.abs(day.committedDepartures - departures);
+      if (day.additionalBookings != null) {
+        stats.bookingDays++;
+        stats.bookingError += Math.abs(day.additionalBookings - bookings);
+        stats.bookingBias += day.additionalBookings - bookings;
+      }
+      const labor = actual.confirmed + actual.conditional;
+      stats.laborError += Math.abs(day.expected - labor);
+      stats.laborBias += day.expected - labor;
+      stats.committedLaborError += Math.abs(day.confirmed + day.conditional - labor);
+      stats.capacityAccuracy += Number((day.over >= 0.5) === (labor > day.capacity));
+      stats.committedCapacityAccuracy += Number((day.confirmed + day.conditional > day.capacity) === (labor > day.capacity));
+      stats.p90Coverage += Number(labor <= day.percentiles[90]);
+      const logged = (input.actuals || []).filter(row => row.status === "completed" && local(timestamp(row.worked_at)).toISODate() === day.date);
+      if (logged.length) {
+        const hours = logged.reduce((sum, row) => sum + Number(row.minutes), 0) / 60;
+        stats.measuredDays++;
+        stats.measuredError += Math.abs(day.expected - hours);
+        stats.measuredP90Coverage += Number(hours <= day.percentiles[90]);
+      }
+    }
+  }
+  return { origins: usableOrigins, datedTrips: complete.filter(trip => Number.isFinite(trip.booked)).length, totalTrips: complete.length,
+    rows: results.map(stats => ({ lead: stats.lead, count: stats.count, bookingDays: stats.bookingDays, measuredDays: stats.measuredDays,
+      ...Object.fromEntries(["departureError", "departureBias", "returnError", "committedError", "laborError", "laborBias", "committedLaborError", "capacityAccuracy", "committedCapacityAccuracy", "p90Coverage"].map(key => [key, stats.count ? round(stats[key] / stats.count) : null])),
+      bookingError: stats.bookingDays ? round(stats.bookingError / stats.bookingDays) : null,
+      bookingBias: stats.bookingDays ? round(stats.bookingBias / stats.bookingDays) : null,
+      measuredError: stats.measuredDays ? round(stats.measuredError / stats.measuredDays) : null,
+      measuredP90Coverage: stats.measuredDays ? round(stats.measuredP90Coverage / stats.measuredDays) : null })) };
+}
+
+module.exports = { runForecast, backtestForecast, reconstructTrips, normalizeConfig, defaults, ACTIVITIES, HORIZONS, PERIODS, ZONE, quantile, bounds };
 
 function summarizeActuals(actuals) {
   return Object.fromEntries(Object.keys(ACTIVITIES).map(key => {
@@ -590,7 +735,7 @@ function historyAnalysis({ trips, vehicles, now, period, config, learned }) {
   const days = new Map();
   for (let date = start; date < today; date = date.plus({ days: 1 })) {
     days.set(date.toISODate(), { weekday: date.weekday, start: date.toMillis(), bookings: [], launches: [], departures: 0, returns: 0,
-      airport: 0, total: 0, hours: Array(24).fill(0), events: Array(24).fill(0), exposure: 0, launchExposure: 0,
+      airport: 0, total: 0, hours: Array(24).fill(0), events: Array(24).fill(0), exposure: 0, launchExposure: 0, fleetExposure: 0,
       capacity: (config.overrides[date.toISODate()] || config.weekdays[date.weekday - 1]).capacity });
   }
   const bookingHours = Array(24).fill(0), startHours = Array(24).fill(0), returnHours = Array(24).fill(0);
@@ -632,7 +777,7 @@ function historyAnalysis({ trips, vehicles, now, period, config, learned }) {
       if (phase === "departure") {
         day.departures++; startHours[date.hour]++; if (actual) actualStarts++;
         const finish = trip.actualEnd || trip.end;
-        if (finish > time && finish < today.toMillis()) day.launches.push(trip);
+        if (finish > time && (finish < today.toMillis() || actual || trip.workflow_stage === "in_progress")) day.launches.push(trip);
         duration.push((trip.end - trip.start) / HOUR);
         if (event.airport) airportDepartures++;
       } else {
@@ -644,6 +789,7 @@ function historyAnalysis({ trips, vehicles, now, period, config, learned }) {
   }
   for (const vehicle of vehicles) {
     const list = (byVehicle.get(vehicle.id) || []).sort((a, b) => a.start - b.start);
+    if (!vehicle.eligible && !list.length) continue;
     for (let i = 1; i < list.length; i++) {
       const end = list[i - 1].actualEnd || list[i - 1].end;
       if (end <= list[i].start && list[i].start >= start.toMillis() && list[i].start < today.toMillis()) {
@@ -654,12 +800,16 @@ function historyAnalysis({ trips, vehicles, now, period, config, learned }) {
     // Acquisition and retirement are observed. Historical listing eligibility and downtime are incomplete.
     const acquired = timestamp(vehicle.onboarding_date);
     const retired = timestamp(vehicle.retired_at);
-    if (!Number.isFinite(acquired)) continue;
+    const firstObserved = list.length ? Math.min(...list.map(trip => trip.start)) : NaN;
+    const availableFrom = Number.isFinite(acquired) ? acquired : firstObserved;
+    if (!Number.isFinite(availableFrom)) continue;
     for (const day of days.values()) {
-      if (day.start + 12 * HOUR < acquired || (Number.isFinite(retired) && day.start + 12 * HOUR >= retired)) continue;
-      if (!list.some(trip => trip.start <= day.start + 12 * HOUR && trip.end > day.start + 12 * HOUR)) day.exposure++;
+      if (day.start + 12 * HOUR < availableFrom || (Number.isFinite(retired) && day.start + 12 * HOUR >= retired)) continue;
+      day.fleetExposure++;
       if (!list.some(trip => (trip.actualStart || trip.start) <= day.start &&
         (trip.actualEnd || trip.end) >= day.start + 24 * HOUR)) day.launchExposure++;
+      if (!Number.isFinite(acquired)) continue;
+      if (!list.some(trip => trip.start <= day.start + 12 * HOUR && trip.end > day.start + 12 * HOUR)) day.exposure++;
     }
   }
   const all = [...days.values()];
@@ -675,8 +825,39 @@ function historyAnalysis({ trips, vehicles, now, period, config, learned }) {
       concurrent: sample.filter(day => day.events.some(count => count > 1)).length,
       exposure: sample.reduce((s, d) => s + d.exposure, 0) };
   });
-  const distribution = values => ({ count: values.length, p10: round(quantile(values, 0.1)), p50: round(quantile(values, 0.5)), p90: round(quantile(values, 0.9)) });
+  const distribution = values => ({ count: values.length, average: values.length ? round(mean(values)) : null,
+    p10: round(quantile(values, 0.1)), p50: round(quantile(values, 0.5)), p90: round(quantile(values, 0.9)) });
+  const summarizePeriod = sample => {
+    const exposure = sample.reduce((sum, day) => sum + day.fleetExposure, 0);
+    const departures = sample.reduce((sum, day) => sum + day.departures, 0);
+    return { days: sample.length, exposure, departures, returns: sample.reduce((sum, day) => sum + day.returns, 0),
+      bookings: sample.reduce((sum, day) => sum + day.bookings.length, 0),
+      airport: sample.reduce((sum, day) => sum + day.airport, 0),
+      departuresPerVehicleDay: exposure ? round(departures / exposure) : null,
+      averageLabor: sample.length ? round(mean(sample.map(day => day.total / 60))) : null };
+  };
+  const months = Array.from({ length: 12 }, (_, index) => ({ month: index + 1,
+    ...summarizePeriod(all.filter(day => local(day.start).month === index + 1)) }));
+  const recent = summarizePeriod(all.slice(-30));
+  const prior = summarizePeriod(all.slice(-60, -30));
+  const utilization = vehicles.flatMap(vehicle => {
+    const resident = byVehicle.get(vehicle.id) || [];
+    if (!vehicle.eligible && !resident.length) return [];
+    const acquired = timestamp(vehicle.onboarding_date);
+    const inferred = resident.length ? Math.min(...resident.map(trip => trip.start)) : NaN;
+    const from = Math.max(start.toMillis(), Number.isFinite(acquired) ? acquired : inferred);
+    const through = Math.min(today.toMillis(), timestamp(vehicle.retired_at) || today.toMillis());
+    if (!(through > from)) return [];
+    const intervals = resident.map(trip => [Math.max(from, trip.actualStart || trip.start), Math.min(through, trip.actualEnd || trip.end)])
+      .filter(([a, b]) => b > a).sort((a, b) => a[0] - b[0]);
+    let occupied = 0, last = from;
+    for (const [a, b] of intervals) { occupied += Math.max(0, b - Math.max(a, last)); last = Math.max(last, b); }
+    return [{ id: vehicle.id, name: vehicle.name, utilization: occupied / (through - from), availableHours: (through - from) / HOUR, occupiedHours: occupied / HOUR }];
+  });
   return { samples: all, weekdays, start: start.toISODate(), end: today.toISODate(), reservations, cancellations, changes, extensions,
     actualReturns, actualStarts, airportDepartures, airportReturns, sameDay, bookingHours, startHours, returnHours,
+    months, recent, prior, utilization, fleetUtilization: utilization.length ? utilization.reduce((sum, row) => sum + row.occupiedHours, 0) /
+      utilization.reduce((sum, row) => sum + row.availableHours, 0) : null,
+    lastMinute: lead.length ? lead.filter(hours => hours <= 24).length / lead.length : null,
     lead: distribution(lead), duration: distribution(duration), idle: distribution(idle) };
 }

@@ -3,7 +3,7 @@ import "../../styles/operations-forecast.css";
 
 const endpoint = `${import.meta.env.VITE_API_BASE_URL || ""}/api/metrics/operations-forecast`;
 const weekdayNames = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
-const horizons = [["today", "Today"], ["48h", "Next 48 hours"], ["7d", "Next 7 days"], ["14d", "Next 14 days"], ["30d", "Next 30 days"]];
+const horizons = [["today", "Today"], ["48h", "Next 48 hours"], ["7d", "Next 7 days"], ["14d", "Next 14 days"], ["30d", "Next 30 days"], ["60d", "Next 60 days"], ["90d", "Next 90 days"]];
 const historyPeriods = [["30", "30 days"], ["90", "90 days"], ["180", "180 days"], ["365", "365 days"], ["all", "All available history"]];
 const number = value => value == null ? "—" : Number(value).toLocaleString("en-US", { maximumFractionDigits: 2 });
 const hours = value => value == null ? "—" : `${number(value)} h`;
@@ -35,14 +35,14 @@ function Table({ headings, rows, caption }) {
 }
 
 function WorkloadChart({ days, selectDay }) {
-  const scale = Math.max(1, ...days.flatMap(day => [day.confirmed + day.conditional + day.additional, day.percentiles[90], day.capacity]));
+  const scale = Math.max(1, ...days.flatMap(day => [day.expected, day.percentiles[90], day.capacity]));
   return <div className="operations-chart" aria-label="Daily workload forecast">
     <div className="operations-legend">
       <span className="operations-key-confirmed">Scheduled</span><span className="operations-key-conditional">Conditional</span>
       <span className="operations-key-extra">Predicted</span><span className="operations-key-p90">P90</span><span className="operations-key-capacity">Capacity</span>
     </div>
     {days.map(day => {
-      const scheduled = day.confirmed, conditional = day.conditional, additional = day.additional;
+      const scheduled = day.expectedScheduled ?? day.confirmed, conditional = day.expectedConditional ?? day.conditional, additional = day.additional;
       const width = value => `${value / scale * 100}%`;
       return <button type="button" className="operations-chart-row" key={day.date} onClick={() => selectDay(day.date)}
         aria-label={`${displayDate(day.date)}, expected ${hours(day.expected)}, P90 ${hours(day.percentiles[90])}, capacity ${hours(day.capacity)}`}>
@@ -264,10 +264,17 @@ function Historical({ history }) {
       }))} />
     <p>{history.sameDay} same-day turnarounds · {history.airportDepartures} airport departures · {history.airportReturns} airport returns ·
       {" "}{history.cancellations} cancellations ({percent(history.reservations ? history.cancellations / history.reservations : null)}) and
-      {" "}{history.extensions} observed extensions ({percent(history.reservations ? history.extensions / history.reservations : null)}) across {history.reservations} dated bookings</p>
-    <Table headings={["Distribution", "Observations", "P10 h", "Median h", "P90 h"]} rows={distributions.map(([label, row]) => ({
-      key: label, cells: [label, row.count, row.count ? row.p10 : "—", row.count ? row.p50 : "—", row.count ? row.p90 : "—"],
+      {" "}{history.changes} modifications ({percent(history.reservations ? history.changes / history.reservations : null)}), including {history.extensions} extensions across {history.reservations} dated bookings</p>
+    <p>{percent(history.lastMinute)} of dated bookings came within 24 hours of departure. Historical fleet utilization {percent(history.fleetUtilization)}.</p>
+    <Table headings={["Distribution", "Observations", "Average h", "P10 h", "Median h", "P90 h"]} rows={distributions.map(([label, row]) => ({
+      key: label, cells: [label, row.count, number(row.average), row.count ? row.p10 : "—", row.count ? row.p50 : "—", row.count ? row.p90 : "—"],
     }))} />
+    {history.months && <details><summary>Seasonality, recent demand and vehicle utilization</summary>
+      <p>Departures per available fleet vehicle-day over the last 30 observed days {number(history.recent?.departuresPerVehicleDay)}, compared with {number(history.prior?.departuresPerVehicleDay)} in the preceding period.</p>
+      <Table headings={["Month", "Observed days", "Bookings", "Departures", "Returns", "Airport", "Departures / vehicle-day", "Avg labor h"]}
+        rows={history.months.map(row => ({ key: row.month, cells: [new Intl.DateTimeFormat("en-US", { month: "long", timeZone: "UTC" }).format(new Date(Date.UTC(2026, row.month - 1, 1))), row.days, row.bookings, row.departures, row.returns, row.airport, number(row.departuresPerVehicleDay), number(row.averageLabor)] }))} />
+      <Table headings={["Vehicle", "Historical utilization"]} rows={history.utilization.map(row => ({ key: row.id, cells: [row.name, percent(row.utilization)] }))} />
+    </details>}
     <details><summary>Booking and trip activity by hour</summary>
       <Table headings={["Central hour", "Bookings created", "Departures", "Returns"]} rows={history.bookingHours.map((bookings, hour) => ({
         key: hour, cells: [`${hour}:00`, bookings, history.startHours[hour], history.returnHours[hour]],
@@ -304,7 +311,7 @@ function Timeline({ forecast, selectedDay, clear }) {
 
 export default function OperationsForecast({ onBack }) {
   const [horizon, setHorizon] = useState("14d");
-  const [period, setPeriod] = useState("90");
+  const [period, setPeriod] = useState("all");
   const [report, setReport] = useState(null);
   const [metadata, setMetadata] = useState(null);
   const [scenario, setScenario] = useState(null);
@@ -390,27 +397,37 @@ export default function OperationsForecast({ onBack }) {
     {forecast && <>
       <section>
         <h2>{compare ? "Hypothetical scenario" : "Executive summary"}</h2>
-        {!forecast.coverage.predictionAvailable && <p className="operations-risk">Committed workload only. {forecast.coverage.adequate
-          ? "Confirm booking rules for at least one eligible listing in Forecast settings."
-          : "Incremental forecasts need 14 observed days and at least five dated bookings or completed rental windows."}</p>}
+        {!forecast.coverage.adequate && <p className="operations-risk">Committed workload only. Incremental forecasts need 14 observed days and at least five completed rental windows.</p>}
+        {forecast.coverage.adequate && !forecast.coverage.eligible && <p className="operations-risk">Historical demand is estimable, but no vehicles are currently feasible for additional bookings.</p>}
+        {forecast.coverage.inferredRules > 0 && <p>{forecast.coverage.inferredRules} listings use observed rental durations, lead times and handoff types. Confirmed listing rules refine these estimates. Confidence is limited pending confirmation.</p>}
         {forecast.coverage.demandModel === "weekday_departures" && <p>Forecast based on weekday departures, observed rental lengths, and available fleet exposure. Booking arrival estimates are unavailable in this view.</p>}
         <dl className="operations-kpis">
           {[["Expected labor · 7 days", hours(executive.expected)], ["Committed labor · 7 days", hours(executive.committed)],
+            ["Predicted additional labor · 7 days", hours(executive.additional)],
             ["P90 labor · 7 days", hours(executive.p90)], ["Busiest day", displayDate(executive.busiest)],
             ["Highest-risk day", displayDate(executive.riskiest)], ["Idle vehicles without upcoming bookings", executive.idle],
             ["Three or more extra departures · 48 h", percent(forecast.coverage.predictionAvailable ? surge48.thresholds[2] : null)],
             ["Airport travel · 7 days", hours(executive.airportHours)], ["Days likely over capacity", executive.violations]].map(([label, value]) =>
             <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
         </dl>
+        {forecast.daily.some(day => day.additional > 0) && <div>
+          <h3>Advance preparation</h3>
+          <ul>{[...forecast.daily].filter(day => day.additional > 0)
+            .sort((a, b) => b.over - a.over || Number(b.committedDepartures === 0) - Number(a.committedDepartures === 0) || b.additional - a.additional).slice(0, 5).map(day => (
+              <li key={day.date}><strong>{displayDate(day.date)}</strong> · {number(day.additionalDepartures)} additional departures, {hours(day.additional)} incremental labor, {percent(day.over)} chance of exceeding capacity. {day.committedDepartures === 0 && "No confirmed departures. "}
+                {day.percentiles[90] > day.capacity ? `Reserve ${hours(day.percentiles[90] - day.capacity)} additional capacity for the P90 scenario. ` : "Keep existing preparation capacity available. "}Historical weekday workload averages {hours(day.historicalLabor)}.{day.holiday && ` Holiday travel period: ${day.holiday.split(":")[0]}.`}</li>
+            ))}</ul>
+        </div>}
         {riskSummary && <Table headings={["Measure", "Hypothetical", "Baseline"]} rows={riskSummary.map(row => ({ key: row[0], cells: row }))} />}
       </section>
       <section>
         <h2>Daily workload forecast</h2>
         <WorkloadChart days={forecast.daily} selectDay={selectDay} />
-        <Table headings={["Day", "Departures", "Returns", "Airport trips", "Idle eligible", "Active h", "Travel h", "Expected h", "P10", "P50", "P75", "P90", "P95", "Capacity h", "Over capacity", "Conflicts", "Evidence"]}
+        <Table headings={["Day", "Scheduled h", "Conditional h", "Predicted h", "New bookings", "Extra departures", "Extra returns", "Extra airport deliveries", "Extra airport handoffs", "Unconstrained extra departures", "Departures", "Returns", "Airport trips", "Idle eligible", "Active h", "Travel h", "Expected h", "Historical weekday h", "P90", "Capacity h", "Over capacity", "Conflicts", "Evidence"]}
           rows={forecast.daily.map(day => ({ key: day.date, cells: [
-            <button onClick={() => selectDay(day.date)}>{displayDate(day.date)}</button>, number(day.departures), number(day.returns),
-            number(day.airport), day.available, day.active, day.travel, day.expected, ...[10, 50, 75, 90, 95].map(p => day.percentiles[p]), day.capacity,
+            <button onClick={() => selectDay(day.date)}>{displayDate(day.date)}</button>, number(day.confirmed), number(day.conditional), number(day.additional),
+            number(day.additionalBookings), number(day.additionalDepartures), number(day.additionalReturns), number(day.additionalAirportDeliveries), number(day.additionalAirport), number(day.unconstrainedDepartures), number(day.departures), number(day.returns),
+            number(day.airport), day.available, day.active, day.travel, day.expected, number(day.historicalLabor), day.percentiles[90], day.capacity,
             percent(day.over), percent(day.conflict), day.confidence,
           ] }))} />
       </section>
@@ -440,25 +457,30 @@ export default function OperationsForecast({ onBack }) {
           <div key={key}><dt>{key}</dt><dd>{value}</dd></div>)}</dl>}
       </section>
       <details className="operations-disclosure"><summary>Forecast methodology and data quality</summary>
-        <p>{forecast.iterations.toLocaleString()} complete simulations resample comparable weekdays, preserving observed clusters of bookings.
-          {" "}The engine uses observed booking times, lead times and trip lengths, and allocates them only to verified listings with space.</p>
-        <p>When booking timestamps are sparse, simulations use historical weekday launch times and pair each launch with its observed or scheduled rental length to estimate the return workload.</p>
+        <p>{forecast.iterations.toLocaleString()} simulations resample daily historical launch patterns. Chronological validation weights weekday, recent, month, week-of-month and holiday cohorts; fleet ownership exposure normalizes volumes. Existing departures reduce the remaining demand, and observed lead times determine whether a booking could still arrive.</p>
+        <p>When booking timestamps are sparse, observed rental lengths and launch times estimate departure and return workload. Booking creation estimates remain unavailable. Feasible demand respects confirmed listing restrictions and current vehicle availability; unconfirmed rules use observed trip characteristics.</p>
+        {forecast.history.demandValidation && <Table headings={["Historical pattern", "Validation days", "Demand MAE per vehicle", "Relative weight"]} rows={Object.entries(forecast.history.demandValidation).map(([name, score]) => ({ key: name, cells: [name, score.days, number(score.mae), number(score.weight)] }))} />}
         <p>{forecast.coverage.sample} dated noncanceled bookings. Observed return timestamps cover {forecast.history.actualReturns} historical return events.
           {" "}Scheduled times supply the remaining history. Work windows are evaluated in 15-minute slots for one operator.</p>
         {(forecast.coverage.missingLocations > 0 || forecast.coverage.unlinked > 0) && <p>
           {forecast.coverage.missingLocations} scheduled handoffs have unknown locations, so travel for those handoffs is unestimated.
           {" "}{forecast.coverage.unlinked} reservations have no matching fleet vehicle.
         </p>}
-        <p>Historical labor is reconstructed. Idle exposure is a proxy based on dated ownership and known trips. Historical listing settings, downtime,
-          and market seasonality are incomplete. Trip updates lack a complete as-of record, so accuracy is evaluated on saved forecasts going forward.</p>
+        <p>Historical labor is reconstructed. Fleet exposure uses acquisition dates and falls back to first observed trips. {forecast.coverage.censoredHistoryDays ?? 0} days without observed launch opportunity are excluded from demand fitting. Historical listing settings, downtime and full booking revision history are incomplete. Booking arrival estimates include {forecast.coverage.bookingLookaheadDays ?? 0} additional days of departure lookahead based on historical lead times. Historical backtests reconstruct reservations from timestamped messages; capacity and labor settings use current configuration.</p>
         <Table headings={["Activity", "Configured min", "Measured avg", "Measured P50", "Measured P90", "Samples"]}
           rows={Object.entries(forecast.actuals).map(([key, row]) => ({ key, cells: [forecast.activities[key][0],
             metadata?.config.activities[key].minutes ?? "—", row.count ? row.average : "—", row.count ? row.p50 : "—",
             row.count ? row.p90 : "—", row.count] }))} />
         <button disabled={Boolean(busy)} onClick={() => perform("Loading forecast accuracy…", async () => setAccuracy(await request("/accuracy")))}>Load forecast accuracy</button>
-        {accuracy && (accuracy.length ? <Table headings={["Horizon", "Snapshots", "Departure MAE", "Return MAE", "Departure bias", "Return bias", "Committed MAE", "Weekday MAE", "Exposure MAE",
+        {accuracy?.backtest && <>
+          <h3>Historical backtest</h3>
+          <p>{accuracy.backtest.origins} historical forecast origins · {accuracy.backtest.datedTrips} of {accuracy.backtest.totalTrips} trips have booking timestamps. Labor and capacity scores use reconstructed operational work; logged labor may be incomplete.</p>
+          <Table headings={["Days ahead", "Samples", "Booking MAE", "Booking bias", "Departure MAE", "Departure bias", "Return MAE", "Committed departure MAE", "Labor MAE h", "Labor bias h", "Committed labor MAE h", "Capacity accuracy", "Committed capacity accuracy", "P90 coverage", "Logged days", "Logged labor MAE h", "Logged P90 coverage"]}
+            rows={accuracy.backtest.rows.map(row => ({ key: row.lead, cells: [row.lead, row.count, number(row.bookingError), number(row.bookingBias), number(row.departureError), number(row.departureBias), number(row.returnError), number(row.committedError), number(row.laborError), number(row.laborBias), number(row.committedLaborError), percent(row.capacityAccuracy), percent(row.committedCapacityAccuracy), percent(row.p90Coverage), row.measuredDays, number(row.measuredError), percent(row.measuredP90Coverage)] }))} />
+        </>}
+        {accuracy && ((accuracy.saved || accuracy).length ? <Table headings={["Horizon", "Snapshots", "Departure MAE", "Return MAE", "Departure bias", "Return bias", "Committed MAE", "Weekday MAE", "Exposure MAE",
           "Logged labor days", "Labor MAE h", "Labor bias h", "P90 coverage", "Capacity accuracy", "Surge Brier"]}
-          rows={accuracy.map(row => ({ key: row.horizon, cells: [row.horizon, row.count, number(row.departureError), number(row.returnError),
+          rows={(accuracy.saved || accuracy).map(row => ({ key: row.horizon, cells: [row.horizon, row.count, number(row.departureError), number(row.returnError),
             number(row.departureBias), number(row.returnBias), number(row.committedError), number(row.weekdayError), number(row.exposureError), row.measuredDays,
             number(row.measuredError), number(row.measuredBias), percent(row.coverage), percent(row.capacityAccuracy), number(row.surgeBrier)] }))} />
           : <p>Accuracy will appear after saved forecast periods complete and return records settle.</p>)}

@@ -1,7 +1,8 @@
 const assert = require("node:assert/strict");
 const test = require("node:test");
 const { DateTime } = require("luxon");
-const { runForecast, defaults, quantile, bounds, normalizeConfig } = require("../services/metrics/operationsForecastEngine");
+const { runForecast, reconstructTrips, backtestForecast, defaults, quantile, bounds, normalizeConfig } = require("../services/metrics/operationsForecastEngine");
+const { buildDemandSampler } = require("../services/metrics/historicalDemand");
 const { briefing, compareScenario, getForecast } = require("../services/metrics/operationsForecastService");
 
 const ZONE = "America/Chicago";
@@ -61,16 +62,19 @@ test("weekday launches and returns forecast an empty schedule without booking ti
   assert.equal(restricted.executive.departureVolume, 0);
 });
 
-test("booked, snoozed, blocked or unverified vehicles receive no overlapping predictions", () => {
+test("booked, snoozed and blocked vehicles receive no overlapping predictions; unverified rules permit demand forecasting", () => {
   const occupied = { ...future, trip_start: "2026-12-15T12:00:00-06:00", trip_end: "2027-01-15T12:00:00-06:00" };
   for (const changes of [
     { trips: [...history, occupied] },
     { vehicles: [{ ...vehicle, blocked: true }], trips: history },
     { config: { ...config, listingRules: { 1: { ...rules, snoozed: true } } }, trips: history },
-    { config: { ...config, listingRules: {} }, trips: history },
   ]) {
     assert.equal(run(changes).executive.departureVolume, 0);
   }
+  const inferred = run({ config: { ...config, listingRules: {} }, trips: history });
+  assert.ok(inferred.executive.departureVolume > 0);
+  assert.equal(inferred.coverage.inferredRules, 1);
+  assert.equal(inferred.daily[0].confidence, "Limited");
 });
 
 test("minimum advance and rental duration, blackout dates and turnaround eliminate incompatible bookings", () => {
@@ -92,6 +96,80 @@ test("missing ownership history uses a labeled fallback and retains zero-event d
   assert.equal(result.history.weekdays.reduce((sum, row) => sum + row.days, 0), 49);
   assert.equal(result.history.weekdays.reduce((sum, row) => sum + row.bookings, 0), 25);
   assert.equal(result.daily[0].confidence, "Limited");
+});
+
+test("monthly and weekday history influence demand, including zero-event days", () => {
+  const dates = Array.from({ length: 730 }, (_, index) => local("2024-01-01").plus({ days: index }));
+  const days = dates.map(date => ({ start: date.toMillis(), weekday: date.weekday, exposure: 5,
+    launches: Array.from({ length: (date.month === 7 ? 3 : 0) + (date.weekday === 6 ? 2 : 0) }) }));
+  const sampler = buildDemandSampler(days, { observations: day => day.launches, exposure: day => day.exposure });
+  const rate = date => sampler.forDay({ start: local(date).toMillis(), weekday: local(date).weekday }).rate;
+  assert.ok(rate("2026-07-04") > rate("2026-02-07"));
+  assert.ok(rate("2026-07-11") > rate("2026-07-13"));
+  assert.ok(sampler.scores.month.days > 0);
+});
+
+test("secured departures reduce residual demand, capacity warnings include predicted work", () => {
+  const lowCapacity = { ...config, weekdays: Array(7).fill({ ...wide, capacity: 0.25 }), listingRules: {} };
+  const idle = run({ trips: history, config: lowCapacity });
+  const reserved = run({ trips: [...history, future], config: lowCapacity });
+  assert.ok(idle.daily[0].additionalDepartures > reserved.daily[0].additionalDepartures);
+  assert.ok(idle.daily[0].over > 0.5);
+  assert.ok(idle.daily[0].percentiles[90] > idle.daily[0].capacity);
+  assert.ok(idle.daily[0].unconstrainedDepartures >= idle.daily[0].additionalDepartures);
+  assert.equal(run({ trips: history }, { horizon: "90d" }).daily.length, 90);
+});
+
+test("booking lead-time lookahead forecasts arrivals that launch beyond the selected horizon", () => {
+  const trips = history.map(row => ({ ...row, booked_at: local(row.trip_start).minus({ hours: 240 }).toISO() }));
+  const result = run({ trips }, { horizon: "7d" });
+  assert.equal(result.coverage.bookingLookaheadDays, 10);
+  assert.ok(result.daily.some(day => day.additionalBookings > 0));
+  assert.ok(result.daily.every(day => day.additionalDepartures === 0));
+});
+
+test("days fully occupied by existing rentals are censored from demand fitting", () => {
+  const trips = Array.from({ length: 7 }, (_, index) => {
+    const start = local("2026-12-07T10:00").minus({ weeks: index });
+    return trip(index + 100, start.toISO(), start.plus({ days: 5 }).toISO());
+  });
+  const result = run({ trips });
+  assert.ok(result.coverage.censoredHistoryDays > 0);
+  assert.ok(result.coverage.predictionAvailable);
+});
+
+test("as-of reconstruction excludes later bookings and uses only revisions known at the cutoff", () => {
+  const booked = { ...future, booked_at: local("2026-12-01").toISO(), original_start: future.trip_start,
+    original_end: future.trip_end, trip_end: local("2026-12-30").toISO(), booking_versions: [
+      { at: local("2026-12-02").toISO(), start: future.trip_start, end: local("2026-12-18").toISO() },
+      { at: local("2026-12-20").toISO(), start: future.trip_start, end: local("2026-12-30").toISO() },
+    ] };
+  const rows = reconstructTrips([booked, { ...booked, id: 2, booked_at: local("2026-12-17").toISO() }], now);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].trip_end, local("2026-12-18").toISO());
+  assert.equal(rows[0].closed_out, false);
+  const laterCancellation = { ...booked, status: "canceled", canceled_at: local("2026-12-17").toISO() };
+  assert.equal(reconstructTrips([laterCancellation], now).length, 1);
+  assert.equal(reconstructTrips([laterCancellation], local("2026-12-18").toMillis()).length, 0);
+  assert.equal(reconstructTrips([{ ...laterCancellation, canceled_at: null }], now)[0].status, null);
+  const empty = backtestForecast({ now, config, vehicles: [vehicle], trips: [], actuals: [] });
+  assert.equal(empty.origins, 0);
+  assert.ok(empty.rows.every(row => row.departureError === null));
+});
+
+test("historical backtesting reports all five lead times and compares against committed workload", () => {
+  const trips = Array.from({ length: 75 }, (_, index) => {
+    const start = local("2026-12-15T14:00").minus({ days: index });
+    const end = start.plus({ hours: 18 });
+    return trip(index + 100, start.toISO(), end.toISO(), { booked_at: start.minus({ hours: 2 }).toISO(),
+      original_start: start.toISO(), original_end: end.toISO() });
+  });
+  const result = backtestForecast({ now, config, vehicles: [vehicle], trips, actuals: [] });
+  assert.ok(result.origins > 0);
+  assert.deepEqual(result.rows.map(row => row.lead), [1, 3, 7, 14, 30]);
+  assert.ok(result.rows.every(row => row.count > 0 && Number.isFinite(row.laborError) && row.p90Coverage >= 0 && row.p90Coverage <= 1));
+  assert.ok(result.rows.every(row => row.departureError < row.committedError));
+  assert.ok(result.rows.every(row => row.measuredDays === 0 && row.measuredError === null));
 });
 
 test("same-day turnaround counts cleaning once and recognized readiness removes outstanding preparation", () => {
@@ -138,7 +216,7 @@ test("idle inventory counts vehicles awaiting tolls independently of prediction 
     config: { ...config, listingRules: {} },
     vehicles: [vehicle, { ...vehicle, id: "2", blocked: true }, { ...vehicle, id: "3" }, { ...vehicle, id: "4", eligible: false }] });
   assert.equal(result.executive.idle, 2);
-  assert.equal(result.coverage.predictionIdle, 0);
+  assert.equal(result.coverage.predictionIdle, 2);
   assert.equal(result.daily[0].departures, 1);
   assert.equal(result.daily[0].returns, 0);
 });
