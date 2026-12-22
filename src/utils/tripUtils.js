@@ -613,9 +613,19 @@ export function getTurnGapHours(currentTrip, nextTrip) {
   const currentEnd = getTripEndMs(currentTrip);
   const nextStart = getTripStartMs(nextTrip);
 
-  if (!Number.isFinite(currentEnd) || !Number.isFinite(nextStart)) return null;
+  if (currentEnd === Number.MAX_SAFE_INTEGER || nextStart === Number.MAX_SAFE_INTEGER) return null;
 
   return (nextStart - currentEnd) / (1000 * 60 * 60);
+}
+
+function getReturnDependencyNote(previousTrip, gapHours) {
+  const note = `Await return from ${previousTrip?.guest_name || "current guest"}`;
+  if (gapHours == null) return note;
+  const minutes = Math.round(Math.abs(gapHours) * 60);
+  const duration = minutes > 0 && minutes < 60
+    ? `${minutes} minute`
+    : `${Number((minutes / 60).toFixed(2))} hour`;
+  return `${note}, ${duration} ${gapHours < 0 ? "overlap" : "gap"}`;
 }
 
 export function deriveOperationalUrgency(trip, previousTrip, nextTrip) {
@@ -741,7 +751,7 @@ export function deriveOperationalUrgency(trip, previousTrip, nextTrip) {
       turnGapHours: turnGapFromPrev,
       isTurnaroundRisk: Boolean(previousTripStillActive),
       dependencyNote: previousTripStillActive
-        ? `Await return from ${previousTrip?.guest_name || "current guest"}`
+        ? getReturnDependencyNote(previousTrip, turnGapFromPrev)
         : null,
     };
   }
@@ -758,7 +768,7 @@ export function deriveOperationalUrgency(trip, previousTrip, nextTrip) {
       turnGapHours: turnGapFromPrev,
       isTurnaroundRisk: Boolean(previousTripStillActive),
       dependencyNote: previousTripStillActive
-        ? `Await return from ${previousTrip?.guest_name || "current guest"}`
+        ? getReturnDependencyNote(previousTrip, turnGapFromPrev)
         : null,
     };
   }
