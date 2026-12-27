@@ -130,6 +130,7 @@ function classifyMessageType(subject, normalizedTextBody = "") {
 
   if (
     /^reimbursement invoice$/i.test(s) ||
+    /^.+ has (?:paid|accepted) (?:your|the) reimbursement invoice[.!]?$/i.test(s) ||
     /^.+ disputed your reimbursement invoice$/i.test(s) ||
     /^.+ has been charged for your reimbursement invoice$/i.test(s) ||
     /^.+ has not responded to your reimbursement invoice$/i.test(s)
@@ -573,6 +574,7 @@ function baseExtractFields(normalizedTextBody, subject = "", htmlBody = "") {
     extractMatch(subject, /^(.+?) has cancell?ed their trip(?: with your .+)?[.!]?$/i) ||
     extractMatch(subject, /^(.+?)[’']s trip (?:with your |is booked\b)/i) ||
     extractMatch(subject, /^(.+?) has just rated their trip/i) ||
+    extractMatch(subject, /^(.+?) has (?:paid|accepted) (?:your|the) reimbursement invoice/i) ||
     extractMatch(subject, /^(.+?) has been charged for your reimbursement invoice/i) ||
     extractMatch(subject, /^(.+?) has not responded to your reimbursement invoice/i);
 
@@ -719,6 +721,11 @@ async function applyTripCloseoutSignalsFromMessage({
           WHEN NOT toll_charged_manually AND $2::boolean AND $3::numeric IS NOT NULL
             THEN COALESCE($3::numeric, toll_charged_total)
           ELSE toll_charged_total
+        END,
+        toll_total = CASE
+          WHEN NOT toll_charged_manually AND $2::boolean AND $3::numeric IS NOT NULL
+            AND toll_total = toll_charged_total THEN $3::numeric
+          ELSE toll_total
         END,
         toll_charged_manually = toll_charged_manually
           AND NOT ($2::boolean AND $3::numeric IS NOT NULL AND $3::numeric IS NOT DISTINCT FROM toll_charged_total),

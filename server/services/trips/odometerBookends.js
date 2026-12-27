@@ -12,6 +12,7 @@ function previousTripOdometerSql({ vehicle, before, exclude = "NULL" }) {
       AND LOWER(COALESCE(p.status, '')) NOT IN ('canceled', 'cancelled')
       AND LOWER(COALESCE(p.workflow_stage, '')) <> 'canceled'
       AND p.ending_odometer > 0
+      AND (p.starting_odometer IS NULL OR p.ending_odometer >= p.starting_odometer)
       AND ${endedAt} <= ${before}
     ORDER BY ended_at DESC, p.id DESC
     LIMIT 1

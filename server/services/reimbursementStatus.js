@@ -20,6 +20,8 @@ function getReimbursementPaymentStatus(subject = '', body = '') {
   const text = String(body || '').replace(/\s+/g, ' ').trim();
   if (/\bTuro has credited your account for (?:the )?invoice balance\b/i.test(text)) return 'credited';
   if (isDisputedReimbursement(subject, body)) return 'disputed';
+  if (/^.+ has paid (?:your|the) reimbursement invoice[.!]?$/i.test(String(subject).trim()) ||
+      /\bhas paid (?:your|the) reimbursement invoice\b/i.test(text)) return 'charged';
   if (/^.+? has been charged for your reimbursement invoice[.!]?$/i.test(String(subject).trim()) ||
     /^.+? has been charged for your reimbursement invoice[.!]?$/im.test(String(body))) return 'charged';
   return 'unconfirmed';

@@ -4,7 +4,7 @@
 // ------------------------------------------------------------
 
 const pool = require("../../db");
-const { summarizeTollInvoices } = require("../tollInvoiceTotals");
+const { summarizeTollInvoices, extractInvoiceId } = require("../tollInvoiceTotals");
 const { getTollSettlementPolicy, settlementState, QUIET_HOURS, BUFFER_HOURS } = require('../tolls/settlementWindow');
 const {
   auditGuestRatings,
@@ -811,8 +811,11 @@ async function fetchTollInvoiceMessages(client, tripIds, reservationIds) {
       SELECT
         t.id AS trip_id,
         t.reservation_id,
+        m.id AS invoice_message_id,
         m.subject,
         m.normalized_text_body,
+        m.html_body,
+        m.text_body,
         m.message_timestamp,
         m.created_at
       FROM trips t
@@ -828,12 +831,12 @@ async function fetchTollInvoiceMessages(client, tripIds, reservationIds) {
   return rows;
 }
 
-async function fetchLatestTollBillingSnapshots(client, tripIds) {
+async function fetchLatestTollBillingSnapshots(client, tripIds, messages) {
   const validTripIds = [...new Set(tripIds.map(Number).filter(Number.isInteger))];
   if (!validTripIds.length) return [];
   const { rows } = await client.query(
     `
-      SELECT DISTINCT ON (s.trip_id)
+      SELECT
         s.*,
         COALESCE(
           ARRAY_AGG(i.toll_charge_id) FILTER (WHERE i.toll_charge_id IS NOT NULL),
@@ -843,11 +846,23 @@ async function fetchLatestTollBillingSnapshots(client, tripIds) {
       LEFT JOIN trip_toll_billing_snapshot_items i ON i.snapshot_id = s.id
       WHERE s.trip_id = ANY($1::int[])
       GROUP BY s.id
-      ORDER BY s.trip_id, s.billed_at DESC, s.id DESC
+      ORDER BY s.trip_id, s.billed_at ASC, s.id ASC
     `,
     [validTripIds]
   );
-  return rows;
+  // The first snapshot represents what was assigned when the invoice went
+  // out. A later payment confirmation cannot move that billing cutoff.
+  const ids = new Map(messages.map(message => [String(message.invoice_message_id), extractInvoiceId(message)]));
+  const seen = new Set();
+  const latest = new Map();
+  for (const row of rows) {
+    const invoiceId = ids.get(String(row.invoice_message_id));
+    const key = `${row.trip_id}:${invoiceId}`;
+    if (invoiceId && seen.has(key)) continue;
+    seen.add(key);
+    latest.set(row.trip_id, row);
+  }
+  return [...latest.values()];
 }
 
 function mapTollAuditCharge(row) {
@@ -947,7 +962,8 @@ async function getTollMetricsDetail(rangeKey = "30d") {
     );
     const billingSnapshots = await fetchLatestTollBillingSnapshots(
       client,
-      trips.map((trip) => trip.id)
+      trips.map((trip) => trip.id),
+      tollInvoiceMessages
     );
     const billingSnapshotByTripId = new Map(
       billingSnapshots.map((snapshot) => [Number(snapshot.trip_id), snapshot])

@@ -35,6 +35,7 @@ dist-ssr
 !server/db/schema.sql
 imports/
 backups/
+/server/scripts/raw_tolls.tsv
 
 # Temporary files and local junk
 tmp/

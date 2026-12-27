@@ -202,18 +202,12 @@ export default function SelectedTripPanel({
   }, []);
 
   useEffect(() => {
+    const pickup = selectedTrip?.starting_odometer ?? selectedTrip?.start_odometer ?? selectedTrip?.odometer_start;
+    const checkout = selectedTrip?.ending_odometer ?? selectedTrip?.end_odometer ?? selectedTrip?.odometer_end;
     setCloseoutForm({
       amount: toFieldValue(selectedTrip?.amount),
-      starting_odometer: toFieldValue(
-        selectedTrip?.starting_odometer ??
-          selectedTrip?.start_odometer ??
-          selectedTrip?.odometer_start
-      ),
-      ending_odometer: toFieldValue(
-        selectedTrip?.ending_odometer ??
-          selectedTrip?.end_odometer ??
-          selectedTrip?.odometer_end
-      ),
+      starting_odometer: toFieldValue(pickup),
+      ending_odometer: toFieldValue(Number(checkout) < Number(pickup) ? null : checkout),
       mileage_verified: Boolean(selectedTrip?.mileage_verified),
       expense_status: selectedTrip?.expense_status || "pending",
       extras_collected: toFieldValue(selectedTrip?.extras_collected),
@@ -464,6 +458,8 @@ export default function SelectedTripPanel({
       ...overrides,
     };
     const optimisticPayload = buildCloseoutPayload(overrides);
+    if (!isCanceledTrip && optimisticPayload.ending_odometer != null &&
+        optimisticPayload.ending_odometer < optimisticPayload.starting_odometer) return;
 
     const savedTrip = await onCloseoutSave(
       selectedTrip,
@@ -881,11 +877,19 @@ function renderLocationLink(vehicle) {
                 <span>Ending odometer</span>
                 <input
                   type="number"
+                  min={Number(closeoutForm.starting_odometer) || 0}
                   value={closeoutForm.ending_odometer}
                   onChange={(event) =>
                     updateCloseoutField("ending_odometer", event.target.value)
                   }
                 />
+                {closeoutForm.ending_odometer !== "" && Number(closeoutForm.ending_odometer) < Number(closeoutForm.starting_odometer) && (
+                  <small role="alert">Ending mileage must be at least the starting mileage.</small>
+                )}
+                {closeoutForm.ending_odometer === "" && selectedTrip.workflow_stage === "check_in" &&
+                  Number(selectedTrip.estimated_current_odometer) > Number(closeoutForm.starting_odometer) && (
+                    <small>GPS estimate: {Number(selectedTrip.estimated_current_odometer).toLocaleString("en-US")} mi</small>
+                  )}
               </label>
 
               <label className="detail-closeout-field">

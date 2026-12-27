@@ -928,6 +928,7 @@ function startScheduler() {
         ["plaid", () => runBankingSync("startup")],
         ["tolls", () => runTollSync("startup")],
         ["imap", () => runPoll("startup")],
+        ["tollInvoiceRepair", () => require("./tollInvoiceTotals").repairDuplicateTollInvoices(pool)],
         ["bouncie", () => runBouncie("startup")],
         ["dimo", () => runDimo("startup")],
         ["fmv", () => runFleetFmvRefresh("startup")],

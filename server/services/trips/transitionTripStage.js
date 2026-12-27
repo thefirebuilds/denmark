@@ -235,7 +235,7 @@ function toIsoTimestamp(value) {
   return date.toISOString();
 }
 
-async function getVehicleTelemetryOdometerAt(client, trip, timestamp) {
+async function getVehicleTelemetryOdometerAt(client, trip, timestamp, minimum = 0) {
   const turoVehicleId =
     trip?.turo_vehicle_id == null ? null : String(trip.turo_vehicle_id).trim();
   const vehicleName = String(trip?.vehicle_name || "").trim();
@@ -334,14 +334,14 @@ async function getVehicleTelemetryOdometerAt(client, trip, timestamp) {
         UNION ALL
         SELECT * FROM fallback_history
       ) candidates
-      WHERE odometer IS NOT NULL
+      WHERE odometer IS NOT NULL AND odometer >= $4::integer
       ORDER BY
         source_priority ASC,
         ABS(EXTRACT(EPOCH FROM (recorded_at - $3::timestamptz))) ASC,
         recorded_at DESC
       LIMIT 1
     `,
-    [turoVehicleId || null, vehicleName, eventTimestamp]
+    [turoVehicleId || null, vehicleName, eventTimestamp, minimum]
   );
 
   return normalizeOdometer(result.rows[0]?.odometer);
@@ -475,6 +475,9 @@ function assertCheckoutMileage(trip, miles) {
   }
   if (!Number.isInteger(miles) || miles < 1 || miles > 2147483647) {
     throw Object.assign(new Error("Enter a positive whole-mile odometer reading."), { statusCode: 400 });
+  }
+  if (miles < trip.starting_odometer) {
+    throw Object.assign(new Error(`Checkout mileage must be at least the recorded pickup of ${Number(trip.starting_odometer).toLocaleString("en-US")} mi.`), { statusCode: 400 });
   }
 }
 
@@ -633,12 +636,15 @@ async function transitionTripStageInTransaction(client, tripId, nextStage, optio
     );
 
     if (captureStart || captureEnd) {
+      const minimum = captureEnd ? Number(trip.starting_odometer) || 0 : 0;
+      const supplied = normalizeOdometer(options.currentOdometer);
       capturedOdometer =
-        normalizeOdometer(options.currentOdometer) ??
+        (supplied >= minimum ? supplied : null) ??
         (await getVehicleTelemetryOdometerAt(
           client,
           trip,
-          transitionTimestamp
+          transitionTimestamp,
+          minimum
         )) ??
         (await getVehicleCurrentOdometer(client, trip));
     }
@@ -646,8 +652,13 @@ async function transitionTripStageInTransaction(client, tripId, nextStage, optio
     const startingOdometerToSet =
       captureStart && trip.starting_odometer == null ? capturedOdometer : null;
 
-    const endingOdometerToSet =
-      finalOdometer ?? (captureEnd && trip.ending_odometer == null ? capturedOdometer : null);
+    // A stale telemetry reading must leave checkout open for GPS estimation and manual verification.
+    const invalidEnd = trip.ending_odometer != null && trip.ending_odometer < trip.starting_odometer;
+    const endingOdometerToSet = finalOdometer ?? (captureEnd && (trip.ending_odometer == null || invalidEnd) &&
+      capturedOdometer > 0 && capturedOdometer >= (trip.starting_odometer ?? 0) ? capturedOdometer : null);
+    if (currentStage === "check_in" && normalizedNextStage === "awaiting_expenses" && invalidEnd && finalOdometer == null) {
+      assertCheckoutMileage(trip, trip.ending_odometer);
+    }
 
     const updateResult = await client.query(
   `
@@ -713,6 +724,7 @@ async function transitionTripStageInTransaction(client, tripId, nextStage, optio
 
       ending_odometer = CASE
         WHEN $2 = 'canceled' THEN 0
+        WHEN $2 = 'check_in' AND $4::integer IS NULL AND ending_odometer < starting_odometer THEN NULL
         ELSE COALESCE($4::integer, ending_odometer)
       END,
 

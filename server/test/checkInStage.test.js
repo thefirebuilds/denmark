@@ -27,7 +27,8 @@ test('normal progression requires check-in before awaiting expenses', () => {
   assert.equal(canTransition('check_in','complete'),false);
   const trip = { workflow_stage: 'check_in', starting_odometer: 99000 };
   assert.doesNotThrow(() => assertCheckoutMileage(trip, 99100));
-  assert.doesNotThrow(() => assertCheckoutMileage(trip, 98999));
+  assert.doesNotThrow(() => assertCheckoutMileage(trip, 99000));
+  assert.throws(() => assertCheckoutMileage(trip, 98999), { statusCode: 400 });
   assert.throws(() => assertCheckoutMileage(trip, 99100.5), { statusCode: 400 });
   assert.throws(() => assertCheckoutMileage({ ...trip, workflow_stage: 'awaiting_expenses' }, 99100), { statusCode: 409 });
 });
@@ -124,15 +125,31 @@ test('quick check-in corrects captured mileage in the stage update and rejects s
   } };
   const save = finalOdometer => transitionTripStageInTransaction(client, 15, 'awaiting_expenses',
     { finalOdometer, afterCommit: [] });
-  for (const value of [null, 0, 12001.5, '12000']) {
+  for (const value of [null, 0, 12001.5, '12000', 11999]) {
     await assert.rejects(save(value), { statusCode: 400 });
   }
   assert.equal(writes.length, 0);
-  assert.equal((await save(11999)).ending_odometer, 11999);
+  assert.equal((await save(12000)).ending_odometer, 12000);
   assert.equal(writes[0][1], 'awaiting_expenses');
   trip.workflow_stage = 'awaiting_expenses';
   await assert.rejects(save(12106), { statusCode: 409 });
   assert.equal(writes.length, 2);
+});
+
+test('automatic check-in discards stale telemetry below pickup and keeps valid captures', async () => {
+  const context = vm.createContext({ module: { exports: {} }, require: () => ({ previousTripOdometerSql: () => '' }) });
+  vm.runInContext(fs.readFileSync(path.join(__dirname, '../services/trips/transitionTripStage.js'), 'utf8'), context);
+  context.updateTripMaxEngineRpm = context.updateTripSpeedStats = async () => {};
+  const trip = { id: 15, workflow_stage: 'in_progress', starting_odometer: 103446, ending_odometer: null };
+  const client = { query: async (sql, values) => {
+    if (sql.includes('FOR UPDATE')) return { rows: [trip] };
+    if (sql.includes('UPDATE trips')) return { rows: [{ ...trip, workflow_stage: values[1], ending_odometer: values[3] }] };
+    return { rows: [] };
+  } };
+  const capture = currentOdometer => context.module.exports.transitionTripStageInTransaction(client, 15, 'check_in',
+    { currentOdometer, afterCommit: [] });
+  assert.equal((await capture(92779)).ending_odometer, null);
+  assert.equal((await capture(103698)).ending_odometer, 103698);
 });
 
 test('focused trip feed includes checkout and the full saved message history', async () => {
@@ -165,7 +182,25 @@ test('focused trip feed includes checkout and the full saved message history', a
   let result;
   await handler({ params: { id: '15' } }, { json: value => { result = value; }, status: code => assert.fail(`Unexpected status ${code}`) });
   assert.equal(result[0].type, 'check_in_required');
-  assert.equal(result[0].ending_odometer, 129900);
+  assert.equal(result[0].ending_odometer, null);
   assert.ok(result.some(row => row.id === 1));
   assert.ok(result.some(row => row.id === 2));
+});
+
+test('check-in separates verified mileage from trip-specific estimates and suppresses stale readings', () => {
+  const trip = { id: 20, workflow_stage: 'check_in', trip_end: '2026-12-24T16:00:00Z',
+    starting_odometer: 103446, ending_odometer: 92779, estimated_current_odometer: 103698 };
+  const notice = mapCheckInNotice(trip);
+  assert.equal(notice.ending_odometer, null);
+  assert.equal(notice.estimated_current_odometer, 103698);
+  const distanceOnly = mapCheckInNotice({ ...trip, estimated_current_odometer: 92779, estimated_trip_miles: '252.4' });
+  assert.equal(distanceOnly.estimated_current_odometer, 103698);
+  assert.equal(distanceOnly.ending_odometer, null);
+  assert.equal(mapCheckInNotice({ ...trip, estimated_current_odometer: null, estimated_trip_miles: -5 }).estimated_current_odometer, null);
+  for (const value of [null, 92779, 103446]) {
+    assert.equal(mapCheckInNotice({ ...trip, estimated_current_odometer: value }).estimated_current_odometer, null);
+  }
+  const corrected = mapCheckInNotice({ ...trip, ending_odometer: 103590 });
+  assert.equal(corrected.ending_odometer, 103590);
+  assert.equal(corrected.estimated_current_odometer, null);
 });

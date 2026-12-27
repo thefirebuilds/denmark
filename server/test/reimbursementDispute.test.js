@@ -30,7 +30,81 @@ test('no-response duplicate suppression requires a charged sibling, matching tri
 });
 const path = require("node:path");
 const { isDisputedReimbursement } = require("../services/reimbursementStatus");
-const { summarizeTollInvoices, withTripTollInvoiceTotal } = require("../services/tollInvoiceTotals");
+const { summarizeTollInvoices, withTripTollInvoiceTotal, repairDuplicateTollInvoices } = require("../services/tollInvoiceTotals");
+
+const albertoSent = {
+  subject: "Reimbursement invoice",
+  html_body: '<a href="https://turo.com/reservation/63778222/invoice-hub?invoiceId=120786705">View invoice</a>',
+  normalized_text_body: "The reimbursement invoice has been sent to Alberto, who has until December 27 to pay or dispute the charges.\nTolls\n$96.94\nTotal charge\n$96.94",
+  message_timestamp: "2026-12-25T20:31:00Z",
+};
+const albertoCredit = {
+  ...albertoSent, subject: "Alberto has not responded to your reimbursement invoice",
+  normalized_text_body: "Alberto has been charged for your reimbursement invoice\nTuro has credited your account for the invoice balance from Alberto’s trip.\nTolls\n$96.94\nTotal charge\n$96.94",
+  message_timestamp: "2026-12-27T20:33:00Z",
+};
+
+test("reservation 63778222 counts invoice 120786705 once across sending, credit and replay", () => {
+  const amount = rows => summarizeTollInvoices(rows).charged_toll_amount;
+  assert.equal(amount([albertoSent]), 96.94);
+  assert.equal(amount([albertoCredit, albertoSent]), 96.94);
+  assert.equal(amount([albertoSent, albertoCredit, albertoCredit]), 96.94);
+  const other = { ...albertoSent, html_body: albertoSent.html_body.replace('120786705', '120786706') };
+  assert.equal(amount([albertoCredit, albertoSent, other]), 193.88);
+  assert.equal(amount([albertoCredit, { ...other, html_body: null, text_body: 'https://turo.com/reservation/63778222/invoice-hub?invoiceId=3D120786706' }]), 193.88);
+  assert.equal(amount([albertoCredit, { ...albertoSent, html_body: null }]), 96.94);
+  assert.equal(amount([{ ...albertoCredit, html_body: null }, { ...albertoSent, html_body: null }]), 96.94);
+  assert.equal(amount([{ ...albertoCredit, subject: 'Alberto has paid your reimbursement invoice', html_body: null,
+    text_body: 'https://turo.com/reservation/63778222/invoice-hub%3FinvoiceId%3D120786705' }, albertoSent]), 96.94);
+});
+
+test("historical repair requires the old computed balance and preserves manual corrections", async () => {
+  let balance = 193.88;
+  let manual = false;
+  const client = { query: async (sql, args) => {
+    if (sql.includes('SELECT m.subject')) return { rows: [albertoCredit, albertoSent] };
+    if (sql.includes('UPDATE trips')) {
+      assert.match(sql, /NOT toll_charged_manually AND toll_charged_total = \$3/);
+      assert.deepEqual(args, [15, 96.94, 193.88]);
+      if (manual || balance !== args[2]) return { rowCount: 0 };
+      balance = args[1];
+      return { rowCount: 1, rows: [{ reservation_id: 63778222 }] };
+    }
+    return { rows: [] };
+  }, release() {} };
+  const pool = { connect: async () => client, query: async () => ({ rows: [{ id: 15 }] }) };
+  assert.equal(await repairDuplicateTollInvoices(pool), 1);
+  assert.equal(balance, 96.94);
+  assert.equal(await repairDuplicateTollInvoices(pool), 0);
+  balance = 193.88;
+  manual = true;
+  assert.equal(await repairDuplicateTollInvoices(pool), 0);
+  assert.equal(balance, 193.88);
+});
+
+test("trip audit compares the cumulative tolls while retaining each invoice's own line items", () => {
+  const source = fs.readFileSync(path.join(__dirname, "../routes/messages.js"), "utf8");
+  const context = vm.createContext({ getReimbursementPaymentStatus });
+  vm.runInContext(source.slice(source.indexOf("function toMoneyNumber("), source.indexOf("async function reconcileReadReimbursementInvoices(")), context);
+  const summary = context.buildReimbursementInvoiceSummary({ ...albertoCredit, message_type: 'reimbursement_invoice',
+    trip_record_toll_charged_total: '193.88', trip_record_toll_total: '193.88', invoice_trip_tolls: 193.88 });
+  assert.equal(summary.total_charge, 96.94);
+  assert.equal(summary.has_discrepancy, false);
+  assert.equal(summary.payment_status, 'credited');
+});
+
+test("credit notices keep the original billing date and separate invoice snapshots", async () => {
+  const source = fs.readFileSync(path.join(__dirname, "../services/metrics/summaryService.js"), "utf8");
+  const context = vm.createContext({ extractInvoiceId: require("../services/tollInvoiceTotals").extractInvoiceId });
+  vm.runInContext(source.slice(source.indexOf("async function fetchLatestTollBillingSnapshots("), source.indexOf("function mapTollAuditCharge(")), context);
+  const rows = [{ trip_id: 1, invoice_message_id: 4 }, { trip_id: 2, invoice_message_id: 5 },
+    { trip_id: 1, invoice_message_id: 6 }, { trip_id: 2, invoice_message_id: 7 }];
+  const messages = [albertoSent, albertoSent, albertoCredit, { ...albertoCredit, html_body: '?invoiceId=444' }]
+    .map((message, i) => ({ ...message, invoice_message_id: i + 4 }));
+  const result = await context.fetchLatestTollBillingSnapshots({ query: async () => ({ rows }) }, [1, 2], messages);
+  assert.deepEqual(Array.from(result, row => row.invoice_message_id), [4, 7]);
+  assert.equal(summarizeTollInvoices([albertoCredit, albertoSent]).charged_at, albertoSent.message_timestamp);
+});
 
 test("editing a billed toll total updates the charged amount that sync uses", () => {
   const { DatabaseSync } = require("node:sqlite");

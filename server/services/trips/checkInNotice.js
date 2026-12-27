@@ -25,6 +25,13 @@ function mapCheckInNotice(trip, now = new Date(), locations = []) {
   if (trip.workflow_stage !== 'check_in' || !trip.trip_end || !Number.isFinite(+end) || trip.closed_out || trip.status === 'canceled' || trip.deleted_at) return null;
   const deadline = new Date(+end + 24 * 60 * 60 * 1000);
   const overdue = +now >= +deadline;
+  const pickup = Number(trip.starting_odometer) || 0;
+  const validEnd = Number(trip.ending_odometer) >= Math.max(1, pickup);
+  const absolute = Number(trip.estimated_current_odometer);
+  const distance = Number(trip.estimated_trip_miles);
+  const estimate = Number.isInteger(absolute) && absolute > pickup
+    ? absolute
+    : pickup + Math.round(distance);
   return {
     id: `check-in:${trip.id}`, messageId: `check-in:${trip.id}`,
     type: 'check_in_required', status: 'read',
@@ -32,7 +39,8 @@ function mapCheckInNotice(trip, now = new Date(), locations = []) {
     trip_id: trip.id, reservation_id: trip.reservation_id,
     guest_name: trip.guest_name, vehicle_name: trip.vehicle_name,
     vehicle_nickname: trip.vehicle_nickname || null,
-    starting_odometer: trip.starting_odometer, ending_odometer: trip.ending_odometer,
+    starting_odometer: trip.starting_odometer, ending_odometer: validEnd ? trip.ending_odometer : null,
+    estimated_current_odometer: !validEnd && pickup > 0 && Number.isInteger(estimate) && estimate > pickup && estimate <= 2147483647 ? estimate : null,
     check_in_geofence: resolveCheckInGeofence(trip, locations),
     check_in_location: trip.last_location_address || trip.return_detected_location || trip.return_location || trip.pickup_location || null,
     check_in_location_label: trip.last_location_address ? 'Last reported location'

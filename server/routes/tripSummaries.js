@@ -422,6 +422,10 @@ router.post("/", async (req, res) => {
     return res.status(err.statusCode || 400).json({ error: err.message });
   }
 
+  if (parsed.ending_odometer != null && parsed.ending_odometer < parsed.starting_odometer) {
+    return res.status(400).json({ error: "Checkout mileage cannot be below pickup mileage." });
+  }
+
   if (!parsed.reservation_id) {
     return res.status(400).json({ error: "reservation_id is required" });
   }
@@ -844,6 +848,7 @@ router.patch("/:id", async (req, res) => {
         FROM trips
         WHERE id = $1
         LIMIT 1
+        FOR UPDATE
       `,
       [tripId]
     );
@@ -928,6 +933,13 @@ router.patch("/:id", async (req, res) => {
           : null
         : existingTrip.closed_out,
     };
+
+    if ((hasField("starting_odometer") || hasField("ending_odometer") ||
+        (proposedTrip.closed_out === true && !existingTrip.closed_out)) &&
+        proposedTrip.ending_odometer != null && proposedTrip.ending_odometer < proposedTrip.starting_odometer) {
+      await client.query("ROLLBACK");
+      return res.status(400).json({ error: "Checkout mileage cannot be below pickup mileage." });
+    }
 
     const closeoutState = evaluateCloseoutCompleteness(proposedTrip);
 

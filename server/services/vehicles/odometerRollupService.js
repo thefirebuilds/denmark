@@ -131,7 +131,10 @@ async function refreshVehicleOdometerRollups({
               CASE WHEN manual_reading.recorded_at <= COALESCE(t.trip_start, ti.trip_start)
                 AND (prior.ended_at IS NULL OR manual_reading.recorded_at >= prior.ended_at)
                 THEN manual_reading.odometer_miles END, prior.ending_odometer) AS starting_odometer,
-            COALESCE(t.trip_start, ti.trip_start) AS trip_start
+            COALESCE(t.trip_start, ti.trip_start) AS trip_start,
+            CASE WHEN LOWER(t.workflow_stage) = 'check_in'
+              THEN LEAST(NOW(), COALESCE(t.returned_at, t.stage_updated_at, t.trip_end))
+              ELSE NOW() END AS until_at
           FROM trips t
           LEFT JOIN trip_intelligence ti
             ON ti.id = t.id
@@ -142,10 +145,11 @@ async function refreshVehicleOdometerRollups({
               exclude: "t.id",
             })}
           ) prior ON TRUE
-          WHERE t.ending_odometer IS NULL
+          WHERE (t.ending_odometer IS NULL OR
+            (t.workflow_stage = 'check_in' AND t.ending_odometer < t.starting_odometer))
             AND t.deleted_at IS NULL
             AND t.canceled_at IS NULL
-            AND LOWER(COALESCE(t.workflow_stage, '')) = 'in_progress'
+            AND LOWER(COALESCE(t.workflow_stage, '')) IN ('in_progress', 'check_in')
             AND COALESCE(t.trip_start, ti.trip_start) <= NOW()
             AND (last_trip.ended_at IS NULL OR last_trip.ended_at <= COALESCE(t.trip_start, ti.trip_start))
             AND (
@@ -163,7 +167,7 @@ async function refreshVehicleOdometerRollups({
           LIMIT 1
         ),
         tracked_trip AS (
-          SELECT a.*, NULL::integer AS ending_odometer, NOW() AS until_at
+          SELECT a.id, a.reservation_id, a.starting_odometer, a.trip_start, NULL::integer AS ending_odometer, a.until_at
           FROM active_trip a
           UNION ALL
           SELECT t.id, t.reservation_id, NULLIF(t.starting_odometer, 0), t.trip_start,
@@ -182,6 +186,7 @@ async function refreshVehicleOdometerRollups({
             SELECT h.recorded_at AT TIME ZONE 'UTC', h.odometer_miles, 1, h.id
             FROM tracked_trip t JOIN vehicle_odometer_history h ON h.vehicle_id = v.id
             WHERE h.source = 'manual'
+              AND (t.ending_odometer IS NOT NULL OR t.starting_odometer IS NULL OR h.odometer_miles >= t.starting_odometer)
               AND h.recorded_at >= (t.trip_start AT TIME ZONE 'UTC')
               AND h.recorded_at <= (t.until_at AT TIME ZONE 'UTC')
             UNION ALL

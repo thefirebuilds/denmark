@@ -1112,6 +1112,13 @@ router.patch("/:id", async (req, res) => {
       String(existingTrip.workflow_stage || "").toLowerCase() === "canceled" ||
       Boolean(existingTrip.canceled_at);
     const isClosingCanceledTrip = isCanceledTrip && normalizedClosedOut === true;
+    const pickup = starting_odometer == null || starting_odometer === "" ? existingTrip.starting_odometer : Number(starting_odometer);
+    const checkout = ending_odometer == null || ending_odometer === "" ? existingTrip.ending_odometer : Number(ending_odometer);
+    if (!isCanceledTrip && checkout != null && checkout < pickup &&
+        (starting_odometer != null || ending_odometer != null || normalizedClosedOut || normalizedMileageVerified)) {
+      await client.query("ROLLBACK");
+      return res.status(400).json({ error: `Ending mileage must be at least the pickup reading of ${Number(pickup).toLocaleString("en-US")} mi.` });
+    }
     const cancellationOdometer = Number(existingTrip.cancellation_odometer || 0);
 
     let resolvedVehicleId = null;
@@ -1915,7 +1922,13 @@ router.get("/:id/messages", async (req, res) => {
         SELECT t.id, t.reservation_id, t.guest_name, t.vehicle_name, t.trip_end, t.workflow_stage,
           t.stage_updated_at, t.status, t.closed_out, t.deleted_at, t.starting_odometer, t.ending_odometer,
           t.pickup_location, t.return_location, t.return_detected_location, t.returned_at,
-          (SELECT v.nickname FROM vehicles v WHERE v.turo_vehicle_id = t.turo_vehicle_id ORDER BY v.id LIMIT 1) AS vehicle_nickname
+          (SELECT v.nickname FROM vehicles v WHERE v.turo_vehicle_id = t.turo_vehicle_id ORDER BY v.id LIMIT 1) AS vehicle_nickname,
+          (SELECT r.odometer_miles FROM vehicle_odometer_rollups r
+           WHERE r.source_trip_id = t.id AND r.source = 'active_trip_estimate'
+           ORDER BY r.calculated_at DESC LIMIT 1) AS estimated_current_odometer,
+          (SELECT r.estimated_trip_miles FROM vehicle_odometer_rollups r
+           WHERE r.source_trip_id = t.id AND r.source = 'active_trip_estimate'
+           ORDER BY r.calculated_at DESC LIMIT 1) AS estimated_trip_miles
         FROM trips t
         WHERE t.id = $1 AND t.workflow_stage = 'check_in' AND t.deleted_at IS NULL
           AND COALESCE(t.closed_out, false) = false AND COALESCE(t.status, '') <> 'canceled'

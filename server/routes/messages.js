@@ -14,7 +14,7 @@ const { getHomeMaintenanceNotices } = require("../services/maintenance/homeMaint
 const { isDisputedReimbursement, getReimbursementPaymentStatus } = require("../services/reimbursementStatus");
 const { getDeploymentInfo } = require("../deploymentInfo");
 const { extractTripLocationsFromText } = require("../services/saveMessage");
-const { ensureTollReconciliationSchema, extractTollAmountFromText, withTripTollInvoiceTotal } = require("../services/tollInvoiceTotals");
+const { ensureTollReconciliationSchema, extractTollAmountFromText, withTripTollInvoiceTotal, summarizeTollInvoices } = require("../services/tollInvoiceTotals");
 const {
   getBridgeAlertSettings,
   isAndroidBridgeEnabled,
@@ -180,12 +180,13 @@ function buildReimbursementInvoiceSummary(row) {
     });
   }
 
-  const tollDelta = moneyDelta(tolls, expectedTolls);
+  const tripInvoiceTolls = tolls == null ? null : row.invoice_trip_tolls ?? tolls;
+  const tollDelta = moneyDelta(tripInvoiceTolls, expectedTolls);
   if (tollDelta != null && Math.abs(tollDelta) >= 0.01) {
     discrepancies.push({
       field: "tolls",
       label: "Tolls",
-      invoice: tolls,
+      invoice: tripInvoiceTolls,
       expected: expectedTolls,
       delta: tollDelta,
       source: row.trip_record_toll_charged_total != null
@@ -206,12 +207,14 @@ function buildReimbursementInvoiceSummary(row) {
     });
   }
 
-  const tripTotalDelta = moneyDelta(totalCharge, expectedTotal);
+  const comparableTotal = totalCharge != null && tolls != null
+    ? roundMoney(totalCharge - tolls + tripInvoiceTolls) : totalCharge;
+  const tripTotalDelta = moneyDelta(comparableTotal, expectedTotal);
   if (tripTotalDelta != null && Math.abs(tripTotalDelta) >= 0.01) {
     discrepancies.push({
       field: "invoice_total",
       label: "Invoice total",
-      invoice: totalCharge,
+      invoice: comparableTotal,
       expected: expectedTotal,
       delta: tripTotalDelta,
       source: "trip charged tolls + fuel",
@@ -2985,6 +2988,12 @@ router.get("/", async (req, res) => {
                 WHERE sibling.id <> m.id
                   AND sibling.message_type = 'reimbursement_invoice'
                   AND LOWER(COALESCE(sibling.subject, '')) LIKE '%has been charged for your reimbursement invoice%'
+                  AND NOT EXISTS (
+                    SELECT 1 FROM (
+                      SELECT substring(COALESCE(sibling.html_body, '') || ' ' || COALESCE(sibling.text_body, '') || ' ' || COALESCE(sibling.normalized_text_body, '') FROM '(?i)invoiceId(?:=|%3D)([0-9]+)') AS other_id,
+                        substring(COALESCE(m.html_body, '') || ' ' || COALESCE(m.text_body, '') || ' ' || COALESCE(m.normalized_text_body, '') FROM '(?i)invoiceId(?:=|%3D)([0-9]+)') AS current_id
+                    ) keys WHERE keys.other_id <> keys.current_id
+                  )
                   AND substring(COALESCE(sibling.normalized_text_body, '') FROM '(?i)Total charge[[:space:]-]*[$]([0-9,]+[.][0-9]{2})')
                     = substring(COALESCE(m.normalized_text_body, '') FROM '(?i)Total charge[[:space:]-]*[$]([0-9,]+[.][0-9]{2})')
                   AND COALESCE(sibling.message_timestamp, sibling.created_at) BETWEEN
@@ -4746,6 +4755,20 @@ router.get("/", async (req, res) => {
           isRedundantPrepNotice(row)
         )
     );
+    const invoiceTrips = [...new Set(visibleMessageRows.filter(row => row.message_type === 'reimbursement_invoice' && row.trip_id)
+      .map(row => String(row.trip_id)))];
+    if (invoiceTrips.length) {
+      const { rows: history } = await db.query(`
+        SELECT t.id AS trip_id, m.subject, m.normalized_text_body, m.html_body, m.text_body, m.message_timestamp, m.created_at
+        FROM trips t JOIN messages m ON m.trip_id = t.id OR (m.trip_id IS NULL AND m.reservation_id = t.reservation_id)
+        WHERE t.id = ANY($1::int[]) AND m.message_type = 'reimbursement_invoice'
+        ORDER BY COALESCE(m.message_timestamp, m.created_at) DESC, m.id DESC
+      `, [invoiceTrips]);
+      const totals = new Map(invoiceTrips.map(id => [id, summarizeTollInvoices(history.filter(row => String(row.trip_id) === id))?.charged_toll_amount]));
+      for (const row of visibleMessageRows) {
+        if (row.message_type === 'reimbursement_invoice') row.invoice_trip_tolls = totals.get(String(row.trip_id));
+      }
+    }
     const attachedHandoffNotices = attachMaintenanceToPrepNotices(
       handoffNotices,
       maintenanceNotices
@@ -4814,7 +4837,7 @@ router.get("/", async (req, res) => {
     const checkInResult = await db.query(`
       SELECT t.id, t.reservation_id, t.guest_name, t.vehicle_name, t.trip_end, t.workflow_stage,
              t.stage_updated_at, t.status, t.closed_out, v.nickname AS vehicle_nickname,
-             t.starting_odometer, t.ending_odometer,
+             t.starting_odometer, t.ending_odometer, odo.odometer_miles AS estimated_current_odometer, odo.estimated_trip_miles,
              t.pickup_location, t.return_location, t.return_detected_location, t.returned_at,
              gps.address AS last_location_address, gps.seen_at AS last_location_at, gps.latitude, gps.longitude
       FROM trips t
@@ -4823,6 +4846,11 @@ router.get("/", async (req, res) => {
         WHERE t.turo_vehicle_id IS NOT NULL AND v.turo_vehicle_id = t.turo_vehicle_id
         ORDER BY v.id LIMIT 1
       ) v ON TRUE
+      LEFT JOIN LATERAL (
+        SELECT r.odometer_miles, r.estimated_trip_miles FROM vehicle_odometer_rollups r
+        WHERE r.source_trip_id = t.id AND r.source = 'active_trip_estimate'
+        ORDER BY r.calculated_at DESC LIMIT 1
+      ) odo ON TRUE
       LEFT JOIN LATERAL (
         SELECT s.latitude, s.longitude, s.address, COALESCE(s.location_last_updated, s.vehicle_last_updated, s.captured_at) AS seen_at
         FROM vehicle_telemetry_snapshots s

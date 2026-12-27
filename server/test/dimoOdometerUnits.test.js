@@ -69,13 +69,14 @@ test('previous return selects the latest eligible bookend for that vehicle, even
     db.function('least', (a, b) => a == null ? b : b == null ? a : Math.min(a, b));
     db.exec(`
       CREATE TABLE trips(id, reservation_id, trip_start, trip_end, returned_at, completed_at,
-        ending_odometer, deleted_at, canceled_at, status, workflow_stage, turo_vehicle_id);
+        ending_odometer, deleted_at, canceled_at, status, workflow_stage, turo_vehicle_id, starting_odometer);
       INSERT INTO trips VALUES
-        (1, 1, 1, 2, NULL, NULL, 104000, NULL, NULL, 'complete', 'complete', 'car'),
-        (2, 2, 3, 8, 4, NULL, 99000, NULL, NULL, 'complete', 'complete', 'car'),
-        (3, 3, 4, 5, NULL, NULL, 110000, NULL, NULL, 'canceled', 'canceled', 'car'),
-        (4, 4, 4, 5, NULL, NULL, 120000, NULL, NULL, 'complete', 'complete', 'other'),
-        (5, 5, 6, 7, NULL, NULL, 130000, NULL, NULL, 'complete', 'complete', 'car');
+        (1, 1, 1, 2, NULL, NULL, 104000, NULL, NULL, 'complete', 'complete', 'car', NULL),
+        (2, 2, 3, 8, 4, NULL, 99000, NULL, NULL, 'complete', 'complete', 'car', 98000),
+        (3, 3, 4, 5, NULL, NULL, 110000, NULL, NULL, 'canceled', 'canceled', 'car', NULL),
+        (4, 4, 4, 5, NULL, NULL, 120000, NULL, NULL, 'complete', 'complete', 'other', NULL),
+        (5, 5, 6, 7, NULL, NULL, 130000, NULL, NULL, 'complete', 'complete', 'car', NULL),
+        (6, 6, 4, 5, NULL, NULL, 97000, NULL, NULL, 'active', 'check_in', 'car', 99000);
     `);
     const prior = db.prepare(previousTripOdometerSql({
       vehicle: "p.turo_vehicle_id = ?", before: "?", exclude: "5",

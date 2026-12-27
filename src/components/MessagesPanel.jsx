@@ -1950,6 +1950,9 @@ function buildBookingComparisonRows(message) {
 }
 
 function QuickCheckIn({ message, onSaved }) {
+  const minimum = Math.max(1, Number(message.starting_odometer) || 1);
+  const recorded = Number(message.ending_odometer) >= minimum ? message.ending_odometer : null;
+  const estimate = Number(message.estimated_current_odometer) > minimum ? Number(message.estimated_current_odometer) : null;
   const [saving, setSaving] = useState(null);
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
@@ -1989,11 +1992,18 @@ function QuickCheckIn({ message, onSaved }) {
       <label className="message-checkout__field">
         Checkout odometer (mi)
         <input name="miles" type="number" inputMode="numeric" required step="1"
-          min="1" max="2147483647"
-          defaultValue={message.ending_odometer ?? ""} disabled={Boolean(saving)}
+          min={minimum} max="2147483647"
+          placeholder={minimum > 1 ? `At least ${minimum.toLocaleString("en-US")} mi` : "Enter checkout mileage"}
+          defaultValue={recorded ?? estimate ?? ""} disabled={Boolean(saving)}
           onChange={() => { setNotice(""); setError(""); }} />
         {message.starting_odometer != null && (
           <small>Recorded pickup: {Number(message.starting_odometer).toLocaleString("en-US")} mi</small>
+        )}
+        {recorded == null && estimate != null && (
+          <small>GPS estimate: {estimate.toLocaleString("en-US")} mi (+{(estimate - minimum).toLocaleString("en-US")} mi). Verify before saving.</small>
+        )}
+        {recorded == null && estimate == null && (
+          <small>GPS distance unavailable. Enter the dashboard reading.</small>
         )}
       </label>
       <div className="message-actions">

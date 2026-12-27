@@ -35,7 +35,11 @@ test('GPS estimates reconcile at manual readings and trip end without changing t
     return row;
   }
 
+  await db.exec("ALTER TABLE trips ADD COLUMN stage_updated_at timestamptz");
   await check(144138, 'active_trip_estimate');
+  await db.exec("UPDATE trips SET workflow_stage='check_in', stage_updated_at='2025-01-01 01:15+00', ending_odometer=143000");
+  await check(144069, 'active_trip_estimate');
+  await db.exec("UPDATE trips SET workflow_stage='in_progress', ending_odometer=NULL");
   await db.exec(`INSERT INTO vehicle_odometer_history VALUES
     (1,1,'manual','2025-01-01 01:00',144106,true),
     (2,1,'dimo','2025-01-01 01:20',191000,false)`);
