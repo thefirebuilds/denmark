@@ -10,6 +10,7 @@ const { refreshTripTollCaches } = require("../services/tolls/syncTolls");
 const { ensureTollReconciliationSchema, withTripTollInvoiceTotal } = require("../services/tollInvoiceTotals");
 const { ensureTollAuditSchema } = require("../services/tolls/tollAuditService");
 const {
+  getExpenseBreakdown,
   getTollMetricsDetail,
 } = require("../services/metrics/summaryService");
 const {
@@ -71,6 +72,16 @@ router.get("/summary", savedMetricReport('summary'));
 router.get("/vehicles", savedMetricReport('vehicles'));
 
 router.get("/off-trip-audit", savedMetricReport('offTripAudit'));
+
+router.get("/expenses/detail", limitMetricRead(async (req, res) => {
+  try {
+    res.setHeader("Cache-Control", "no-store");
+    return res.json(await getExpenseBreakdown(req.query.range || "30d"));
+  } catch (err) {
+    console.error("GET /api/metrics/expenses/detail failed:", err);
+    return res.status(500).json({ error: "Failed to load expense breakdown" });
+  }
+}));
 
 router.get("/tolls/detail", limitMetricRead(async (req, res) => {
   try {

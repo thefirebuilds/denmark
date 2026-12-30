@@ -3,6 +3,7 @@
 //----------------------------------------------
 
 import { useEffect, useMemo, useRef, useState } from "react";
+import ExpenseBreakdownDrawer from "./metrics/ExpenseBreakdownDrawer";
 import FleetTrendChart from "./metrics/FleetTrendChart";
 import ExpenseModal from "./expenses/ExpenseModal";
 import MetricCard from "./metrics/MetricCard";
@@ -842,140 +843,55 @@ function BusinessHeartbeat({
   );
 }
 
-function FleetExpenseBreakdownDrawer({
-  open,
-  summary,
-  selectedRange,
-  onClose,
-  onReviewExpense,
-  loadingExpenseId,
-}) {
-  useEffect(() => {
-    if (!open) return undefined;
-
-    const previousOverflow = document.body.style.overflow;
-    document.body.style.overflow = "hidden";
-
-    return () => {
-      document.body.style.overflow = previousOverflow;
-    };
-  }, [open]);
-
-  if (!open) return null;
-
-  const items = [...(summary?.expense_line_items || [])].sort(
-    (a, b) => Number(b.total_amount ?? 0) - Number(a.total_amount ?? 0)
-  );
-  const total = Number(summary?.expenses ?? 0);
-  const shownTotal = items.reduce(
-    (sum, item) => sum + Number(item.total_amount ?? 0),
-    0
-  );
-  const remaining = Math.max(0, total - shownTotal);
-
+function ExpenseReviewList({ items, onReviewExpense, loadingExpenseId }) {
   return (
-    <>
-      <div className="drawer-backdrop" onClick={onClose} />
-      <aside className="app-drawer app-drawer--right metrics-expense-drawer">
-        <div className="app-drawer-header">
-          <div>
-            <div className="app-drawer-title">Expense Breakdown</div>
-            <div className="app-drawer-subtitle">
-              {String(selectedRange || "range").toUpperCase()} expenses sorted by cost
-              for review.
-            </div>
-          </div>
+    <div className="metrics-financial-list">
+      {items.map((item) => {
+        const isLoading = loadingExpenseId === Number(item.expense_id);
+        const vehicleLabel = item.vehicle_nickname || "Fleet";
+        const tripLabel = item.reservation_id
+          ? `Reservation #${item.reservation_id}`
+          : item.guest_name || null;
 
-          <button type="button" className="app-drawer-close" onClick={onClose}>
-            x
-          </button>
-        </div>
-
-        <div className="app-drawer-body metrics-financial-drawer-body">
-          <section className="metrics-financial-summary">
-            <div className="metrics-financial-summary-card">
-              <div className="metrics-financial-label">Total</div>
-              <div className="metrics-financial-value">{formatCurrency(total)}</div>
-            </div>
-            <div className="metrics-financial-summary-card">
-              <div className="metrics-financial-label">Items</div>
-              <div className="metrics-financial-value">{formatNumber(items.length)}</div>
-            </div>
-            <div className="metrics-financial-summary-card">
-              <div className="metrics-financial-label">Top item</div>
-              <div className="metrics-financial-value">
-                {items[0] ? formatCurrencyCompact(items[0].total_amount) : "--"}
-              </div>
-            </div>
-          </section>
-
-          {!items.length ? (
-            <div className="metrics-financial-empty">
-              No expenses were recorded for this range.
-            </div>
-          ) : (
-            <section className="metrics-financial-section is-focused">
-              <div className="metrics-financial-section-title">
-                Specific expenses, highest cost first
-              </div>
-              <div className="metrics-financial-list">
-                {items.map((item) => {
-                  const isLoading = loadingExpenseId === Number(item.expense_id);
-                  const vehicleLabel = item.vehicle_nickname || "Fleet";
-                  const tripLabel = item.reservation_id
-                    ? `Reservation #${item.reservation_id}`
-                    : item.guest_name || null;
-
-                  return (
-                    <article
-                      key={item.expense_id}
-                      className="metrics-financial-line-item"
-                    >
-                      <div className="metrics-financial-line-top">
-                        <div>
-                          <div className="metrics-financial-line-title">
-                            {item.vendor || item.category || "Expense"}
-                          </div>
-                          <div className="metrics-financial-line-meta">
-                            {formatShortDate(item.date)} - {vehicleLabel} -{" "}
-                            {item.category || "Uncategorized"} -{" "}
-                            {item.expense_scope || "direct"}
-                            {tripLabel ? ` - ${tripLabel}` : ""}
-                          </div>
-                        </div>
-                        <div className="metrics-financial-line-amount">
-                          {formatCurrencyCompact(item.total_amount)}
-                        </div>
-                      </div>
-                      <div className="metrics-financial-line-split">
-                        <span>Price {formatCurrencyCompact(item.price)}</span>
-                        <span>Tax {formatCurrencyCompact(item.tax)}</span>
-                      </div>
-                      <div className="metrics-financial-line-actions">
-                        <button
-                          type="button"
-                          className="metrics-inline-button"
-                          onClick={() => onReviewExpense?.(item)}
-                          disabled={isLoading}
-                        >
-                          {isLoading ? "Opening..." : "Review"}
-                        </button>
-                      </div>
-                    </article>
-                  );
-                })}
-              </div>
-              {remaining > 0.01 ? (
-                <div className="metrics-financial-empty">
-                  {formatCurrencyCompact(remaining)} remains outside the displayed top
-                  100 rows.
+        return (
+          <article
+            key={item.expense_id}
+            className="metrics-financial-line-item"
+          >
+            <div className="metrics-financial-line-top">
+              <div>
+                <div className="metrics-financial-line-title">
+                  {item.vendor || item.category || "Expense"}
                 </div>
-              ) : null}
-            </section>
-          )}
-        </div>
-      </aside>
-    </>
+                <div className="metrics-financial-line-meta">
+                  {formatShortDate(item.date)} - {vehicleLabel} -{" "}
+                  {item.category || "Uncategorized"} -{" "}
+                  {item.expense_scope || "direct"}
+                  {tripLabel ? ` - ${tripLabel}` : ""}
+                </div>
+              </div>
+              <div className="metrics-financial-line-amount">
+                {formatCurrencyCompact(item.total_amount)}
+              </div>
+            </div>
+            <div className="metrics-financial-line-split">
+              <span>Price {formatCurrencyCompact(item.price)}</span>
+              <span>Tax {formatCurrencyCompact(item.tax)}</span>
+            </div>
+            <div className="metrics-financial-line-actions">
+              <button
+                type="button"
+                className="metrics-inline-button"
+                onClick={() => onReviewExpense?.(item)}
+                disabled={isLoading}
+              >
+                {isLoading ? "Opening..." : "Review"}
+              </button>
+            </div>
+          </article>
+        );
+      })}
+    </div>
   );
 }
 
@@ -1220,6 +1136,7 @@ export default function MetricsPanel() {
   const [editingExpense, setEditingExpense] = useState(null);
   const [expenseModalOpen, setExpenseModalOpen] = useState(false);
   const [expenseBreakdownOpen, setExpenseBreakdownOpen] = useState(false);
+  const [expenseRevision, setExpenseRevision] = useState(0);
   const [loadingExpenseId, setLoadingExpenseId] = useState(null);
   const [businessSettings, setBusinessSettings] = useState(null);
   const [vehicleProfiles, setVehicleProfiles] = useState([]);
@@ -2287,6 +2204,7 @@ const mileageStats = useMemo(() => {
   }
 
   async function handleExpenseSaved() {
+    setExpenseRevision(value => value + 1);
     await loadMetrics(selectedRange, {
       resetExpanded: false,
       showPageLoading: false,
@@ -4907,14 +4825,12 @@ const mileageStats = useMemo(() => {
             onClose={closeFinancialDetail}
           />
 
-          <FleetExpenseBreakdownDrawer
-            open={expenseBreakdownOpen}
-            summary={summary}
-            selectedRange={selectedRange}
-            loadingExpenseId={loadingExpenseId}
-            onClose={() => setExpenseBreakdownOpen(false)}
-            onReviewExpense={handleOpenExpenseFlag}
-          />
+          {expenseBreakdownOpen && (
+            <ExpenseBreakdownDrawer key={selectedRange} range={selectedRange} revision={expenseRevision}
+              onClose={() => setExpenseBreakdownOpen(false)}>
+              {items => <ExpenseReviewList items={items} loadingExpenseId={loadingExpenseId} onReviewExpense={handleOpenExpenseFlag} />}
+            </ExpenseBreakdownDrawer>
+          )}
 
           {laborRemediationOpen ? (
             <div className="metrics-remediation-backdrop" role="presentation">

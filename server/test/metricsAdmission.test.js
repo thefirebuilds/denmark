@@ -83,14 +83,16 @@ test('main and business metrics routers use one shared admission budget', async 
     const routes = new Map();
     const router = {};
     for (const method of ['get', 'post', 'patch', 'put', 'delete', 'all']) {
-      router[method] = (url, handler) => routes.set(`${method}:${url}`, handler);
+      router[method] = (url, ...handlers) => routes.set(`${method}:${url}`, handlers.at(-1));
     }
     const context = vm.createContext({ module: { exports: {} }, process: { env: {} }, console,
       require: name => {
         if (name === 'express') return { Router: () => router };
+        if (name.endsWith('/auth/middleware')) return { requirePermission: () => (_req, _res, next) => next() };
         if (name.endsWith('/metricReadLimiter')) return gate;
         if (name.endsWith('/metricReportCache')) return { savedMetricReport: () => async () => {} };
         if (name.endsWith('/summaryService')) return {
+          getExpenseBreakdown: async range => ({ range, items: [] }),
           getTollMetricsDetail: () => new Promise(resolve => { finish = resolve; }),
         };
         if (name.endsWith('/businessMetricsService')) return {
@@ -106,11 +108,16 @@ test('main and business metrics routers use one shared admission budget', async 
   const business = load('routes/businessMetrics.js');
   const one = main.get('get:/tolls/detail')({ query: {} }, response());
   await flush();
+  const expenseResponse = response();
+  const expenseRead = main.get('get:/expenses/detail')({ query: { range: '7d' } }, expenseResponse);
+  await flush();
+  assert.equal(expenseResponse.body, undefined);
   const two = business.get('get:/settings')({ query: {} }, response());
   await flush();
   assert.equal(settingsCalls, 0);
   finish({ vehicles: [] });
-  await Promise.all([one, two]);
+  await Promise.all([one, expenseRead, two]);
+  assert.equal(expenseResponse.body.range, '7d');
   assert.equal(settingsCalls, 1);
 });
 

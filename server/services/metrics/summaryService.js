@@ -1288,6 +1288,46 @@ async function getTollMetricsDetail(rangeKey = "30d") {
   }
 }
 
+function formatExpenseRows(expenses) {
+  return expenses
+    .map((expense) => ({
+      expense_id: expense.id,
+      date: expense.date || null,
+      vendor: expense.vendor || null,
+      category: expense.category || null,
+      expense_scope: expense.expense_scope || "direct",
+      vehicle_id: expense.vehicle_id || null,
+      vehicle_nickname: expense.vehicle_nickname || null,
+      trip_id: expense.trip_id || null,
+      reservation_id: expense.reservation_id || null,
+      guest_name: expense.guest_name || null,
+      price: roundMoney(expense.price),
+      tax: roundMoney(expense.tax),
+      total_amount: roundMoney(getExpenseTotal(expense)),
+    }))
+    .sort((a, b) => Number(b.total_amount ?? 0) - Number(a.total_amount ?? 0));
+}
+
+// Load the full ledger only when the drawer opens, keeping cached summaries small.
+async function getExpenseBreakdown(rangeKey = "30d") {
+  const { startDate, endDate } = getDateRange(rangeKey);
+  const previous = getPreviousDateRange(startDate, endDate);
+  // Match the local calendar dates passed to PostgreSQL's date filters.
+  const dayKey = date => date && new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  const current = await fetchExpensesInRange(pool, startDate, endDate);
+  const prior = previous.startDate
+    ? await fetchExpensesInRange(pool, previous.startDate, previous.endDate)
+    : null;
+  return {
+    items: formatExpenseRows(current),
+    previous: prior?.map(row => ({
+      category: row.category, vendor: row.vendor, total_amount: roundMoney(getExpenseTotal(row)),
+    })) ?? null,
+    startDate: dayKey(startDate), endDate: dayKey(endDate),
+    previousStart: dayKey(previous.startDate), previousEnd: dayKey(previous.endDate),
+  };
+}
+
 async function getSummaryMetrics(rangeKey = "30d") {
   await ensureTollAuditSchema();
   const { key, startDate, endDate } = getDateRange(rangeKey);
@@ -1566,24 +1606,7 @@ async function getSummaryMetrics(rangeKey = "30d") {
       (sum, expense) => sum + getExpenseTotal(expense),
       0
     );
-    const expenseLineItems = expenses
-      .map((expense) => ({
-        expense_id: expense.id,
-        date: expense.date || null,
-        vendor: expense.vendor || null,
-        category: expense.category || null,
-        expense_scope: expense.expense_scope || "direct",
-        vehicle_id: expense.vehicle_id || null,
-        vehicle_nickname: expense.vehicle_nickname || null,
-        trip_id: expense.trip_id || null,
-        reservation_id: expense.reservation_id || null,
-        guest_name: expense.guest_name || null,
-        price: roundMoney(expense.price),
-        tax: roundMoney(expense.tax),
-        total_amount: roundMoney(getExpenseTotal(expense)),
-      }))
-      .sort((a, b) => Number(b.total_amount ?? 0) - Number(a.total_amount ?? 0))
-      .slice(0, 100);
+    const expenseLineItems = formatExpenseRows(expenses).slice(0, 100);
     const previousExpensesTotal = previousExpenses.reduce(
       (sum, expense) => sum + getExpenseTotal(expense),
       0
@@ -1982,6 +2005,7 @@ for (const charge of matchedTollCharges) {
 }
 
 module.exports = {
+  getExpenseBreakdown,
   getSummaryMetrics,
   getTollMetricsDetail,
 };
