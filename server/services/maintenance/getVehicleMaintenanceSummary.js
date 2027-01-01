@@ -544,6 +544,7 @@ function getDefaultRuleStatus({ rule, currentOdometerMiles, now = new Date() }) 
       ? {
           id: rule.last_event_id,
           performedAt: rule.last_performed_at,
+          timeRecorded: rule.last_data?.performed_time_recorded === true,
           odometerMiles: lastOdometerMiles,
           result: rule.last_result,
           notes: rule.last_notes || null,
@@ -837,7 +838,7 @@ async function getVehicleMaintenanceSummary(
           r.rule_config,
 
           e.id AS last_event_id,
-          e.performed_at AS last_performed_at,
+          e.performed_at AT TIME ZONE 'UTC' AS last_performed_at,
           e.odometer_miles AS last_odometer_miles,
           e.result AS last_result,
           e.notes AS last_notes,
@@ -1054,7 +1055,7 @@ async function getVehicleMaintenanceSummary(
           me.event_type,
           me.title,
           r.title AS rule_title,
-          me.performed_at,
+          me.performed_at AT TIME ZONE 'UTC' AS performed_at,
           me.odometer_miles,
           me.result,
           me.notes,
@@ -1146,6 +1147,9 @@ async function getVehicleMaintenanceSummary(
     title: row.title,
     groupTitle: row.rule_title,
     performedAt: row.performed_at,
+    timeRecorded: row.data?.performed_time_recorded === true,
+    notes: row.notes,
+    data: row.data,
     odometerMiles: toIntOrNull(row.odometer_miles),
     result: row.result,
   }));
@@ -1161,6 +1165,7 @@ async function getVehicleMaintenanceSummary(
       id: row.id,
       ruleId: row.rule_id,
       performedAt: row.performed_at,
+      timeRecorded: row.data?.performed_time_recorded === true,
       odometerMiles: toIntOrNull(row.odometer_miles),
       result: row.result,
       notes: row.notes || null,

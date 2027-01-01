@@ -24,11 +24,12 @@ import {
   findAdjacentTrips,
   formatDateShort,
   formatTimeShort,
-  getHoursUntilTripEnd,
   getTripStartMs,
   isCanceledTrip,
   isPickupConfirmationOverdue,
   isTripInProgress,
+  isInProgressQueueTrip,
+  isRoutineInProgressTrip,
   isVehicleCurrentlyBooked,
   isOverdueTrip,
   sortTrips,
@@ -195,20 +196,6 @@ function isGroupedUpcomingTrip(trip) {
     isQueueBucket(trip, "upcoming") &&
     Number.isFinite(pickupAt) &&
     pickupAt - Date.now() >= 24 * 60 * 60 * 1000
-  );
-}
-
-function isRoutineInProgressTrip(trip) {
-  if (Number(trip?.collision_event_count) > 0) return false;
-  // Surface imminent returns without expanding trips for unrelated warnings.
-  const hoursUntilReturn = getHoursUntilTripEnd(trip);
-  const returningWithinEightHours =
-    hoursUntilReturn !== null && hoursUntilReturn >= 0 && hoursUntilReturn <= 8;
-  return (
-    isQueueBucket(trip, "in_progress") &&
-    !isPickupConfirmationOverdue(trip) &&
-    !isOverdueTrip(trip) &&
-    !returningWithinEightHours
   );
 }
 
@@ -580,9 +567,7 @@ if (urgency.dependencyNote) {
   const unconfirmedCount = activeTrips.filter((trip) =>
     isQueueBucket(trip, "unconfirmed")
   ).length;
-  const inProgressCount = activeTrips.filter((trip) =>
-    isQueueBucket(trip, "in_progress") && !isPickupConfirmationOverdue(trip)
-  ).length;
+  const inProgressCount = activeTrips.filter(isInProgressQueueTrip).length;
   const upcomingCount = activeTrips.filter((trip) =>
     isQueueBucket(trip, "upcoming")
   ).length;
@@ -598,7 +583,7 @@ if (urgency.dependencyNote) {
       case "unconfirmed":
         return isQueueBucket(trip, "unconfirmed");
       case "in_progress":
-        return isQueueBucket(trip, "in_progress") && !isPickupConfirmationOverdue(trip);
+        return isInProgressQueueTrip(trip);
       case "upcoming":
         return isQueueBucket(trip, "upcoming");
       case "returning_soon":

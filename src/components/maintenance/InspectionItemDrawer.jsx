@@ -1,14 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
-import { getUniqueMaintenanceHistory } from "../../utils/maintenanceHistory";
+import { getUniqueMaintenanceHistory, centralInspectionTime, formatInspectionTime } from "../../utils/maintenanceHistory";
 import { centralDate, useLocalTemperature, temperatureObservationTime } from "../../hooks/useLocalTemperature";
 import { fetchLaborSuggestion, laborSuggestionLabel } from '../../utils/maintenanceLaborSuggestion';
 
-function getMaxFutureDate(days = 7) {
-  const d = new Date();
-  d.setDate(d.getDate() + days);
-  return d.toISOString().slice(0, 10);
-}
 
 function formatBatteryHistorySummary(entry) {
   const data = entry?.data || {};
@@ -231,16 +226,6 @@ function getStatusIcon(status) {
   return "•";
 }
 
-function formatHistoryDate(value) {
-  if (!value) return "Unknown date";
-  const d = new Date(value);
-  if (Number.isNaN(d.getTime())) return String(value);
-  return d.toLocaleDateString("en-US", {
-    month: "short",
-    day: "numeric",
-    year: "numeric",
-  });
-}
 
 export default function InspectionItemDrawer({
   open,
@@ -345,7 +330,7 @@ export default function InspectionItemDrawer({
       : "";
 
     setForm({
-      performedAt: centralDate(),
+      performedAt: centralInspectionTime(),
       odometerMiles:
         vehicle?.currentOdometerMiles != null
           ? String(vehicle.currentOdometerMiles)
@@ -411,7 +396,7 @@ export default function InspectionItemDrawer({
     if (!open || item?.ruleCode !== "ac_performance_check" || !localTemperature?.available || localTemperature.stale) return;
     setForm(current => {
       if (ambientEdited.current || current.acAmbientTempF !== "" ||
-          current.performedAt !== centralDate(localTemperature.observedAt)) return current;
+          current.performedAt.slice(0, 10) !== centralDate(localTemperature.observedAt)) return current;
       return {
         ...current,
         acAmbientTempF: String(localTemperature.temperatureF),
@@ -449,7 +434,7 @@ export default function InspectionItemDrawer({
       [field]: value,
       ...(field === "acAmbientTempF" && { acAmbientReference: null }),
       ...(field === "performedAt" && current.acAmbientReference &&
-        value !== centralDate(current.acAmbientReference.observedAt) && { acAmbientTempF: "", acAmbientReference: null }),
+        value.slice(0, 10) !== centralDate(current.acAmbientReference.observedAt) && { acAmbientTempF: "", acAmbientReference: null }),
     }));
   }
 
@@ -695,12 +680,12 @@ export default function InspectionItemDrawer({
           </div>
 
           <div className="drawer-field">
-            <label className="drawer-label">Performed date</label>
+            <label className="drawer-label">Performed date and time (Central)</label>
             <input
               className="drawer-input"
-              type="date"
+              type="datetime-local"
               value={form.performedAt || ""}
-              max={getMaxFutureDate(7)}
+              max={centralInspectionTime(Date.now() + 7 * 86400000)}
               onChange={(e) => updateField("performedAt", e.target.value)}
               disabled={saving}
             />
@@ -976,7 +961,7 @@ export default function InspectionItemDrawer({
                   </div>
                   <button type="button" className="drawer-radio-pill"
                     disabled={saving || localTemperature.stale ||
-                      form.performedAt !== centralDate(localTemperature.observedAt)}
+                      form.performedAt.slice(0, 10) !== centralDate(localTemperature.observedAt)}
                     onClick={() => setForm(current => ({
                       ...current, acAmbientTempF: String(localTemperature.temperatureF),
                       acAmbientReference: localTemperature,
@@ -1127,8 +1112,8 @@ export default function InspectionItemDrawer({
                   >
                     <div className="drawer-history-top">
                       <strong>
-                        {formatHistoryDate(
-                          entry.performedAt || entry.performed_at || entry.recorded_at
+                        {formatInspectionTime(
+                          entry.performedAt || entry.performed_at || entry.recorded_at, entry.timeRecorded
                         )}
                       </strong>
                       <span>
@@ -1160,8 +1145,8 @@ export default function InspectionItemDrawer({
                           disabled={saving}
                           onClick={() => {
                             const confirmed = window.confirm(
-                              `Delete maintenance entry from ${formatHistoryDate(
-                                entry.performedAt || entry.performed_at || entry.recorded_at
+                              `Delete maintenance entry from ${formatInspectionTime(
+                                entry.performedAt || entry.performed_at || entry.recorded_at, entry.timeRecorded
                               )}${
                                 entry.odometerMiles != null || entry.odometer_miles != null
                                   ? ` at ${Number(

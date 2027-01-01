@@ -1,3 +1,25 @@
+const centralClock = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "America/Chicago", year: "numeric", month: "2-digit", day: "2-digit",
+  hour: "2-digit", minute: "2-digit", hourCycle: "h23",
+});
+
+export function centralInspectionTime(value = new Date()) {
+  const parts = Object.fromEntries(centralClock.formatToParts(value).map(part => [part.type, part.value]));
+  return `${parts.year}-${parts.month}-${parts.day}T${parts.hour}:${parts.minute}`;
+}
+
+export function formatInspectionTime(value, timeRecorded = false) {
+  if (!value) return "Unknown date";
+  const date = new Date(value);
+  if (!Number.isFinite(date.getTime())) return "Unknown date";
+  // The old date input produced exactly 00:00 UTC. Keep the original calendar day.
+  const dateOnly = !timeRecorded && date.toISOString().endsWith("T00:00:00.000Z");
+  return date.toLocaleString("en-US", {
+    timeZone: dateOnly ? "UTC" : "America/Chicago", year: "numeric", month: "short", day: "numeric",
+    ...(!dateOnly && { hour: "numeric", minute: "2-digit", timeZoneName: "short" }),
+  });
+}
+
 function stableValue(value) {
   if (Array.isArray(value)) return value.map(stableValue);
   if (value && typeof value === "object") {
@@ -15,7 +37,7 @@ export function getUniqueMaintenanceHistory(entries) {
     const date = entry.performedAt || entry.performed_at || entry.recorded_at || "";
     const parsed = date ? new Date(date) : null;
     const key = JSON.stringify([
-      parsed && Number.isFinite(parsed.getTime()) ? parsed.toISOString().slice(0, 10) : date,
+      parsed && Number.isFinite(parsed.getTime()) ? parsed.toISOString() : date,
       entry.odometerMiles ?? entry.odometer_miles ?? null,
       String(entry.result || "").trim().toLowerCase(),
       String(entry.notes || "").trim().replace(/\s+/g, " ").toLowerCase(),
@@ -48,8 +70,11 @@ export function groupMaintenanceHistory({ taskHistory = [], serviceHistory = [] 
     add(key, title, { key: `task:${task.id}`, title, date: task.updated_at || task.updatedAt, task });
   }
 
-  return [...groups.values()].map((group) => ({
-    ...group,
-    entries: group.entries.sort((a, b) => new Date(b.date || 0) - new Date(a.date || 0)).slice(0, 10),
-  }));
+  return [...groups.values()].map(group => {
+    const services = group.entries.filter(row => row.service).map(row => row.service);
+    const visible = new Set(getUniqueMaintenanceHistory(services));
+    const entries = group.entries.filter(row => !row.service || visible.has(row.service))
+      .sort((a, b) => new Date(b.date || 0) - new Date(a.date || 0)).slice(0, 10);
+    return { ...group, entries };
+  });
 }

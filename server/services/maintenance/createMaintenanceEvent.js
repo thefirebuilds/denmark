@@ -4,6 +4,7 @@
 // ------------------------------------------------------------
 
 const pool = require("../../db");
+const { DateTime } = require("luxon");
 const {
   closeSatisfiedMaintenanceTasks,
 } = require("./syncMaintenanceTasks");
@@ -105,7 +106,14 @@ async function ensureVehicleExists(client, vin) {
 
 function normalizePerformedAt(value) {
   if (!value) return new Date().toISOString();
-  const d = new Date(value);
+  // datetime-local carries a wall clock without an offset. Resolve it in the
+  // fleet's zone before writing UTC to the timestamp-without-zone columns.
+  const wallTime = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(value);
+  const central = wallTime ? DateTime.fromISO(value, { zone: "America/Chicago" }) : null;
+  const d = wallTime ? central.toJSDate() : new Date(value);
+  if (wallTime && central.toFormat("yyyy-MM-dd'T'HH:mm") !== value.slice(0, 16)) {
+    throw Object.assign(new Error("Enter a valid Central time for this date."), { statusCode: 400 });
+  }
   if (Number.isNaN(d.getTime())) {
     const err = new Error("Invalid performedAt date");
     err.statusCode = 400;
@@ -313,6 +321,7 @@ async function createMaintenanceEvent({
     const finalStatus = normalizeEventStatus(status);
     const dataWithLinks = {
       ...normalizedData,
+      performed_time_recorded: !performedAt || !/^\d{4}-\d{2}-\d{2}$/.test(performedAt),
       ...(finalTripId != null ? { tripId: finalTripId } : {}),
       ...(finalReservationId != null ? { reservationId: finalReservationId } : {}),
     };
@@ -454,4 +463,5 @@ async function createMaintenanceEvent({
 
 module.exports = {
   createMaintenanceEvent,
+  normalizePerformedAt,
 };

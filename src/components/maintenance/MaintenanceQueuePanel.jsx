@@ -5,7 +5,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import InspectionItemDrawer from "./InspectionItemDrawer";
-import { groupMaintenanceHistory } from "../../utils/maintenanceHistory";
+import { groupMaintenanceHistory, formatInspectionTime } from "../../utils/maintenanceHistory";
 import { fetchLaborSuggestion, laborSuggestionLabel } from '../../utils/maintenanceLaborSuggestion';
 import {
   normalizeVehicleKey,
@@ -204,8 +204,13 @@ function getQueueItemKey(item) {
 }
 
 function getQueueItemTaskId(item) {
+  // PostgreSQL returns bigint IDs as strings. Use one identity for all row actions.
   const taskId = Number(item?.task?.id);
-  return Number.isInteger(taskId) && taskId > 0 ? taskId : null;
+  return Number.isSafeInteger(taskId) && taskId > 0 ? taskId : null;
+}
+
+function isManualTodo(task) {
+  return task?.source === "manual" || task?.task_type === "manual_todo";
 }
 
 function getQueueItemTaskStatus(item) {
@@ -259,12 +264,12 @@ function groupFleetItemsByAvailabilityDate(items) {
   const dateGroups = new Map();
 
   for (const item of items || []) {
-    const dateKey = getAvailabilityDateKey(item.nextAvailableDate);
+    const dateKey = item.availabilityUnknown ? "unknown" : getAvailabilityDateKey(item.nextAvailableDate);
 
     if (!dateGroups.has(dateKey)) {
       dateGroups.set(dateKey, {
         key: dateKey,
-        label: getAvailabilityDateLabel(item.nextAvailableDate),
+        label: item.availabilityUnknown ? "Availability unknown" : getAvailabilityDateLabel(item.nextAvailableDate),
         nextAvailableDate: item.nextAvailableDate,
         vehicles: new Map(),
       });
@@ -349,6 +354,7 @@ function buildFleetQueueItems(vehicleCard, summary, historyMap = {}) {
     nextAvailableDate: vehicleCard.nextAvailableDate,
     nextPlanningDate: vehicleCard.nextPlanningDate,
     nextOffTrip: vehicleCard.nextOffTrip,
+    availabilityUnknown: vehicleCard.availabilityUnknown,
   }));
 }
 
@@ -357,6 +363,10 @@ export default function MaintenanceQueuePanel({
   onShowAllVehicles,
 }) {
   const [fleetVehicles, setFleetVehicles] = useState([]);
+  const [fleetRoster, setFleetRoster] = useState(null);
+  const [rosterAttempt, setRosterAttempt] = useState(0);
+  const [rosterError, setRosterError] = useState("");
+  const [queueError, setQueueError] = useState("");
   const [maintenanceSummary, setMaintenanceSummary] = useState(null);
   const [loading, setLoading] = useState(false);
   const [savingInspection, setSavingInspection] = useState(false);
@@ -419,7 +429,23 @@ export default function MaintenanceQueuePanel({
   }, [fleetVehicles]);
 
   useEffect(() => {
-    function handleMaintenanceTasksUpdated() {
+    function handleMaintenanceTasksUpdated(event) {
+      const { source, task, taskId } = event.detail || {};
+      if (source === "maintenance_queue_edit" && task) {
+        // The PATCH returns the persisted task. Updating it here avoids another
+        // fleet-wide read and keeps edits visible during an unrelated outage.
+        setMaintenanceSummary(summary => summary && ({
+          ...summary,
+          tasks: (summary.tasks || []).map(row => Number(row.id) === taskId ? task : row),
+        }));
+        setFleetPlanningItems(items => sortFleetPlanningQueue(items.map(item =>
+          getQueueItemTaskId(item) === taskId ? {
+            ...item, task, title: task.title, notes: task.description || "", priority: task.priority,
+            blocksRentalWhenOverdue: task.blocks_rental, blocksGuestExportWhenOverdue: task.blocks_guest_export,
+          } : item
+        )));
+        return;
+      }
       setRefreshNonce((value) => value + 1);
     }
 
@@ -440,15 +466,17 @@ export default function MaintenanceQueuePanel({
     let cancelled = false;
 
     async function loadFleetVehicles() {
+      setRosterError("");
       try {
         const res = await fetch("/api/vehicles");
         if (!res.ok) throw new Error(`Vehicle list HTTP ${res.status}`);
 
         const vehicles = await res.json();
 
-        if (!cancelled) {
-          setFleetVehicles(Array.isArray(vehicles) ? vehicles : []);
-        }
+        if (cancelled) return;
+        if (!Array.isArray(vehicles)) throw new Error("Invalid vehicle list");
+        setFleetVehicles(vehicles);
+        setFleetRoster(vehicles);
 
         fetch("/api/vehicles/cached-status")
           .then((cachedRes) => (cachedRes.ok ? cachedRes.json() : []))
@@ -473,7 +501,7 @@ export default function MaintenanceQueuePanel({
           });
       } catch (err) {
         console.error("Failed to load fleet vehicles for queue panel:", err);
-        if (!cancelled) setFleetVehicles([]);
+        if (!cancelled) setRosterError("Could not refresh the vehicle list.");
       }
     }
 
@@ -482,9 +510,9 @@ export default function MaintenanceQueuePanel({
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [rosterAttempt]);
 
-  async function loadSummaryForSelectedVehicle(vin) {
+  async function loadSummaryForSelectedVehicle(vin, isCancelled = () => false) {
     if (!vin) {
       setMaintenanceSummary(null);
       return;
@@ -500,7 +528,7 @@ export default function MaintenanceQueuePanel({
     }
 
     const summary = await res.json();
-    setMaintenanceSummary(summary);
+    if (!isCancelled()) setMaintenanceSummary(summary);
   }
 
   useEffect(() => {
@@ -518,19 +546,22 @@ export default function MaintenanceQueuePanel({
       try {
         if (!cancelled) setFleetPlanningLoading(true);
 
-        const vehicleRes = await fetch("/api/vehicles");
-        if (!vehicleRes.ok) throw new Error(`Vehicle list HTTP ${vehicleRes.status}`);
+        const vehicles = fleetRoster;
 
-        const vehicleData = await vehicleRes.json();
-        const vehicles = Array.isArray(vehicleData) ? vehicleData : [];
-
-        const tripsRes = await fetch("/api/trips?scope=open");
-        const tripData = tripsRes.ok ? await tripsRes.json() : [];
-        const relevantTrips = Array.isArray(tripData) ? tripData : [];
-
-        if (!tripsRes.ok) {
-          console.warn(`Open trip list HTTP ${tripsRes.status}`);
+        let relevantTrips = [];
+        let availabilityUnknown = false;
+        try {
+          const tripsRes = await fetch("/api/trips?scope=open");
+          if (!tripsRes.ok) throw new Error(`Open trip list HTTP ${tripsRes.status}`);
+          const tripData = await tripsRes.json();
+          if (!Array.isArray(tripData)) throw new Error("Invalid trip list");
+          relevantTrips = tripData;
+        } catch (error) {
+          availabilityUnknown = true;
+          console.warn("Fleet planning availability unavailable:", error);
+          if (!cancelled) setQueueError("Trip availability could not be refreshed. Check vehicle availability before scheduling.");
         }
+        if (cancelled) return;
 
         const liveFleet = vehicles
           .map((vehicle) => {
@@ -556,7 +587,8 @@ export default function MaintenanceQueuePanel({
                 vehicle.current_odometer_miles != null || vehicle.currentOdometerMiles != null
                   ? "vehicle"
                   : null,
-              nextOffTrip: getEarliestAvailableLabel(trips),
+              availabilityUnknown,
+              nextOffTrip: availabilityUnknown ? "Trip data unavailable" : getEarliestAvailableLabel(trips),
               nextAvailableDate,
               nextPlanningDate: getVehiclePlanningDate(trips, nextAvailableDate),
               readyForHandoff,
@@ -565,12 +597,14 @@ export default function MaintenanceQueuePanel({
           })
           .filter((v) => v.vin);
 
-        if (!cancelled) {
-          setFleetPlanningItems([]);
-        }
-
-        await Promise.all(
-          liveFleet.map(async (vehicleCard) => {
+        if (cancelled) return;
+        const vins = new Set(liveFleet.map(vehicle => vehicle.vin));
+        setFleetPlanningItems(current => current.filter(item => vins.has(item.vehicleVin)));
+        // Keep connection capacity available for trips, messages and user saves.
+        const pending = liveFleet.values();
+        async function loadNextVehicle() {
+          for (const vehicleCard of pending) {
+            if (cancelled) return;
             try {
               const summaryRes = await fetch(
                 `/api/vehicles/${encodeURIComponent(
@@ -599,16 +633,18 @@ export default function MaintenanceQueuePanel({
                 );
               }
             } catch (err) {
+              if (!cancelled) setQueueError("Some maintenance tasks could not be refreshed. Previously loaded tasks may be outdated.");
               console.error(
                 `Failed to load maintenance summary for ${vehicleCard.nickname}:`,
                 err
               );
             }
-          })
-        );
+          }
+        }
+        await Promise.all([loadNextVehicle(), loadNextVehicle()]);
       } catch (err) {
         console.error("Failed to load fleet-wide maintenance planning queue:", err);
-        if (!cancelled) setFleetPlanningItems([]);
+        if (!cancelled) setQueueError("Could not refresh fleet maintenance tasks.");
       } finally {
         if (!cancelled) setFleetPlanningLoading(false);
       }
@@ -621,23 +657,26 @@ export default function MaintenanceQueuePanel({
       }
 
       try {
+        setMaintenanceSummary(current => current?.vehicle?.vin === selectedFleetVehicle.vin ? current : null);
         if (!cancelled) setLoading(true);
-        await loadSummaryForSelectedVehicle(selectedFleetVehicle.vin);
+        await loadSummaryForSelectedVehicle(selectedFleetVehicle.vin, () => cancelled);
       } catch (err) {
         console.error("Failed to load maintenance queue summary:", err);
-        if (!cancelled) setMaintenanceSummary(null);
+        if (!cancelled) setQueueError("Could not refresh maintenance tasks for this vehicle.");
       } finally {
         if (!cancelled) setLoading(false);
       }
     }
 
+    if (!fleetRoster) return;
+    setQueueError("");
     run();
     loadFleetPlanningQueue();
 
     return () => {
       cancelled = true;
     };
-  }, [selectedFleetVehicle?.vin, selectedVehicleId, refreshNonce]);
+  }, [selectedFleetVehicle?.vin, selectedVehicleId, refreshNonce, fleetRoster]);
 
   function handleOpenInspectionItemFromRuleCode(ruleCode) {
     const match = inspectionItems.find((item) => item.ruleCode === ruleCode);
@@ -739,9 +778,11 @@ export default function MaintenanceQueuePanel({
   }
 
   function handleStartEditTask(item) {
+    const taskId = getQueueItemTaskId(item);
+    if (!taskId || updatingTaskId) return;
     const task = item.task;
     setReassigningTaskId(null);
-    setEditingTaskId(task.id);
+    setEditingTaskId(taskId);
     setTaskEditError('');
     setTaskEdit({ title: task.title || item.title || '', description: task.description || '',
       priority: task.priority || 'medium', estimated_labor_hours: task.estimated_labor_hours ?? '',
@@ -749,22 +790,24 @@ export default function MaintenanceQueuePanel({
   }
 
   async function handleSaveTaskEdit(item) {
+    const taskId = getQueueItemTaskId(item);
+    if (!taskId || taskId !== editingTaskId || updatingTaskId) return;
     if (!taskEdit.title.trim()) { setTaskEditError('Give the to-do a title.'); return; }
     const hours = taskEdit.estimated_labor_hours === '' ? null : Number(taskEdit.estimated_labor_hours);
     if (hours !== null && (!Number.isFinite(hours) || hours < 0)) { setTaskEditError('Enter valid nonnegative labor hours.'); return; }
-    setUpdatingTaskId(item.task.id);
+    setUpdatingTaskId(taskId);
     setTaskEditError('');
     try {
-      const response = await fetch(`/api/maintenance-tasks/${encodeURIComponent(item.task.id)}`, {
+      const response = await fetch(`/api/maintenance-tasks/${encodeURIComponent(taskId)}`, {
         method: 'PATCH', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ...taskEdit, title: taskEdit.title.trim(), estimated_labor_hours: hours }),
       });
-      const body = await response.json();
-      if (!response.ok) throw new Error(body.error || 'Could not save task.');
+      const body = await response.json().catch(() => null);
+      if (!response.ok || Number(body?.task?.id) !== taskId) {
+        throw new Error(body?.error || `Could not save task (HTTP ${response.status}).`);
+      }
       setEditingTaskId(null);
-      if (selectedVehicleId && selectedFleetVehicle?.vin) await loadSummaryForSelectedVehicle(selectedFleetVehicle.vin);
-      else setRefreshNonce(value => value + 1);
-      notifyMaintenanceTasksUpdated({ task: body.task, taskId: item.task.id, source: 'maintenance_queue_edit' });
+      notifyMaintenanceTasksUpdated({ task: body.task, taskId, source: 'maintenance_queue_edit' });
     } catch (error) { setTaskEditError(error.message || 'Could not save task.'); }
     finally { setUpdatingTaskId(null); }
   }
@@ -838,7 +881,7 @@ export default function MaintenanceQueuePanel({
   }
 
   async function handleResolveTask(item) {
-    const taskId = item?.task?.id;
+    const taskId = getQueueItemTaskId(item);
     if (!taskId) {
       window.alert("This queue item is not linked to a maintenance task.");
       return;
@@ -855,7 +898,7 @@ export default function MaintenanceQueuePanel({
 
     let defaultHours = getQueueItemLaborHours(item);
     let suggestionNote = '';
-    if (item.task.source !== 'manual' && item.task.task_type !== 'manual_todo') {
+    if (!isManualTodo(item.task)) {
       const controller = new AbortController();
       const timeout = window.setTimeout(() => controller.abort(), 5000);
       setUpdatingTaskId(taskId);
@@ -913,7 +956,7 @@ export default function MaintenanceQueuePanel({
         await loadSummaryForSelectedVehicle(selectedFleetVehicle.vin);
       } else {
         setFleetPlanningItems((prev) =>
-          prev.filter((entry) => entry.task?.id !== taskId)
+          prev.filter((entry) => getQueueItemTaskId(entry) !== taskId)
         );
       }
 
@@ -1277,7 +1320,7 @@ export default function MaintenanceQueuePanel({
                 >
                   {isUpdating ? "Closing..." : "Close task"}
                 </button>
-                {task.source === 'manual' && <button type="button" className="maintenance-queue-action" onClick={() => handleStartEditTask(item)} disabled={isUpdating}>Edit</button>}
+                {isManualTodo(task) && <button type="button" className="maintenance-queue-action" onClick={() => handleStartEditTask(item)} disabled={isUpdating}>Edit</button>}
                 <button
                   type="button"
                   className="maintenance-queue-action"
@@ -1374,13 +1417,17 @@ export default function MaintenanceQueuePanel({
       </div>
 
       <div className="detail-body">
-        {!selectedVehicleId ? (
+        {(rosterError || queueError) && <div role="alert" className="detail-card">
+          {rosterError || queueError} <button type="button" className="maintenance-queue-action"
+            onClick={() => setRosterAttempt(attempt => attempt + 1)}>Retry</button>
+        </div>}
+        {!fleetRoster ? (rosterError ? null : <p>Loading vehicles…</p>) : !selectedVehicleId ? (
           fleetPlanningLoading && fleetPlanningItems.length === 0 ? (
             <div className="detail-card">
               <div className="detail-label">Fleet planning</div>
               <div className="detail-value">Loading fleet maintenance queue…</div>
             </div>
-          ) : fleetPlanningItems.length === 0 ? (
+          ) : fleetPlanningItems.length === 0 && queueError ? null : fleetPlanningItems.length === 0 ? (
             <div className="detail-card">
               <div className="detail-label">Fleet planning</div>
               <div className="detail-value">No open maintenance items across the fleet.</div>
@@ -1412,12 +1459,12 @@ export default function MaintenanceQueuePanel({
               ))}
             </div>
           )
-        ) : loading ? (
+        ) : loading && !maintenanceSummary ? (
           <div className="detail-card">
             <div className="detail-label">Queue</div>
             <div className="detail-value">Loading queue…</div>
           </div>
-        ) : queueItems.length === 0 ? (
+        ) : queueItems.length === 0 && queueError ? null : queueItems.length === 0 ? (
           <div className="detail-card">
             <div className="detail-label">Queue</div>
             <div className="detail-value">No open issues</div>
@@ -1431,7 +1478,7 @@ export default function MaintenanceQueuePanel({
             </div>
             {queueItems.map((item) => (
               <div key={item.id} className="maintenance-queue-card maintenance-queue-card--compact">
-                {item.linkedRuleCode ? (
+                {item.linkedRuleCode && !isManualTodo(item.task) ? (
                   <button
                     type="button"
                     className="maintenance-queue-task-button"
@@ -1504,7 +1551,7 @@ export default function MaintenanceQueuePanel({
                             <strong>{title}</strong>
                             <span>
                               {service ? `Service logged · ${getTaskHistoryStatusLabel(service.result)}` : getTaskHistoryStatusLabel(task.status)}
-                              {" · "}{formatTaskHistoryDate(date)}
+                              {" · "}{service ? formatInspectionTime(date, service.timeRecorded) : formatTaskHistoryDate(date)}
                               {service?.odometerMiles != null && ` · ${service.odometerMiles.toLocaleString("en-US")} mi`}
                             </span>
                           </div>

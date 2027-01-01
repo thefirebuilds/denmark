@@ -30,11 +30,29 @@ export function isTripInProgress(trip) {
   const stage = String(trip?.workflow_stage || "").toLowerCase();
   const status = String(trip?.status || "").toLowerCase();
 
+  if (stage) return stage === "in_progress";
   return (
-    stage === "in_progress" ||
     status === "in_progress" ||
     status === "started" ||
     status === "trip_started"
+  );
+}
+
+export function isInProgressQueueTrip(trip) {
+  return trip?.queue_bucket === "in_progress" && trip.workflow_stage === "in_progress" &&
+    !trip.returned_at && !isCanceledTrip(trip) && !isClosedTrip(trip);
+}
+
+export function isRoutineInProgressTrip(trip) {
+  if (Number(trip?.collision_event_count) > 0) return false;
+  // Surface imminent returns without expanding trips for unrelated warnings.
+  const hoursUntilReturn = getHoursUntilTripEnd(trip);
+  const returningWithinEightHours =
+    hoursUntilReturn !== null && hoursUntilReturn >= 0 && hoursUntilReturn <= 8;
+  return (
+    isInProgressQueueTrip(trip) &&
+    !isOverdueTrip(trip) &&
+    !returningWithinEightHours
   );
 }
 

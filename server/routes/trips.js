@@ -322,7 +322,7 @@ function computeQueueBucket(trip) {
 
   // Workflow state is the return signal. A trip that is still explicitly in
   // progress after its scheduled end is overdue, not ready for closeout.
-  if (workflowStage === "in_progress" && (!start || start <= now)) {
+  if (workflowStage === "in_progress" && !trip.closed_out && !trip.returned_at && (!start || start <= now)) {
     return "in_progress";
   }
 
@@ -338,17 +338,15 @@ function computeQueueBucket(trip) {
     return "needs_closeout";
   }
 
-  if (workflowStage === "check_in") {
+  if (workflowStage === "check_in" || trip.returned_at) {
     return "needs_closeout";
   }
 
-  if (isUnconfirmed && start && start > now) {
+  if (isUnconfirmed && (!end || end >= now)) {
     return "unconfirmed";
   }
 
-  if (start && end && start <= now && end >= now) {
-    return "in_progress";
-  }
+  // Reaching the pickup time alone does not establish that the guest took the car.
 
   if (end && end < now) {
     return trip.closed_out ? "closed" : "needs_closeout";

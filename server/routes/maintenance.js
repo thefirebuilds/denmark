@@ -12,6 +12,7 @@ const {
 
 const {
   createMaintenanceEvent,
+  normalizePerformedAt,
 } = require("../services/maintenance/createMaintenanceEvent");
 
 const {
@@ -1133,6 +1134,9 @@ router.put("/admin/maintenance/events/:eventId", async (req, res) => {
     await ensureMaintenanceRuntimeSchema(client);
     const eventId = toPositiveInt(req.params.eventId, "eventId");
     const body = req.body || {};
+    const performedAt = body.performedAt ?? body.performed_at;
+    const eventData = { ...(body.data && typeof body.data === "object" ? body.data : {}) };
+    if (performedAt) eventData.performed_time_recorded = !/^\d{4}-\d{2}-\d{2}$/.test(performedAt);
     const result = await client.query(
       `
         UPDATE maintenance_events
@@ -1153,7 +1157,7 @@ router.put("/admin/maintenance/events/:eventId", async (req, res) => {
       `,
       [
         eventId,
-        toTimestamp(body.performedAt ?? body.performed_at, "performedAt"),
+        performedAt ? normalizePerformedAt(performedAt) : null,
         body.odometerMiles === undefined && body.odometer_miles === undefined
           ? null
           : toOdometerMiles(body.odometerMiles ?? body.odometer_miles),
@@ -1164,7 +1168,7 @@ router.put("/admin/maintenance/events/:eventId", async (req, res) => {
         toOptionalNonNegativeMoney(body.cost, "cost"),
         toOptionalPositiveInt(body.expenseId ?? body.expense_id, "expenseId"),
         body.status == null ? null : normalizeEventStatus(body.status),
-        body.data && typeof body.data === "object" ? JSON.stringify(body.data) : null,
+        JSON.stringify(eventData),
       ]
     );
     if (!result.rows[0]) {
