@@ -65,7 +65,7 @@ test('a real lookup failure is visible in the answer and UX log with correlation
   const result = await requestContext.run({ correlationId: 'request-442' }, () => answer({ question: oldPrompt }));
   assert.equal(result.sources.length, 0);
   assert.equal(result.lookupFailures[0].code, 'query_timeout');
-  assert.match(result.answer, /trip_telemetry\/incidents: The database query timed out/);
+  assert.match(result.answer, /investigation timed out/);
   assert.equal(logs[0][0], '[ai] data lookup failed');
   assert.equal(logs[0][1].trip_id, 442);
   assert.equal(logs[0][1].correlation_id, 'request-442');

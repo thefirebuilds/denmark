@@ -2511,6 +2511,8 @@ async function buildQuarterlyAnalysisPayload(client = pool) {
 }
 
 module.exports = {
+  allocateExpenseAmount, classifyExpense, isAirportLocationText, isTripCanceledForBusinessMetrics,
+  listFleetForAnalysis: listVehicleFinancialProfiles, fetchExpensesForBusinessMetrics,
   ensureBusinessMetricsTables,
   syncTripFinancialFacts,
   getBusinessFinancialSettings,

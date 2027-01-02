@@ -12,6 +12,25 @@ if (!isMainThread) {
   }
 }
 
+const tripVehicleJoin = `LEFT JOIN LATERAL (
+        SELECT id, nickname
+        FROM (
+          SELECT candidate.id, candidate.nickname, candidate.is_active, count(*) OVER () AS candidates
+          FROM vehicles candidate
+          WHERE candidate.turo_vehicle_id = t.turo_vehicle_id
+            OR (t.turo_vehicle_id IS NULL AND (
+              LOWER(TRIM(candidate.nickname)) = LOWER(TRIM(t.vehicle_name))
+              OR LOWER(TRIM(candidate.turo_vehicle_name)) = LOWER(TRIM(t.vehicle_name))
+              OR EXISTS (
+                SELECT 1 FROM vehicle_aliases va WHERE va.vehicle_id = candidate.id AND va.active
+                  AND LOWER(TRIM(va.alias)) = LOWER(TRIM(t.vehicle_name))
+              )
+            ))
+        ) matching
+        WHERE t.turo_vehicle_id IS NOT NULL OR candidates = 1
+        ORDER BY is_active DESC, id LIMIT 1
+      ) v ON true`;
+
 const SETTINGS_KEY = "metrics.operationsForecast.config";
 const CACHE_AGE = 30 * 60000;
 const VERSION = 4;
@@ -127,24 +146,7 @@ async function inputs(db, now) {
         cancellations.cancellation_observed_at,
         changes.max_end > booking.trip_end AS extended, starts.started_at
       FROM trips t
-      LEFT JOIN LATERAL (
-        SELECT id, nickname
-        FROM (
-          SELECT candidate.id, candidate.nickname, candidate.is_active, count(*) OVER () AS candidates
-          FROM vehicles candidate
-          WHERE candidate.turo_vehicle_id = t.turo_vehicle_id
-            OR (t.turo_vehicle_id IS NULL AND (
-              LOWER(TRIM(candidate.nickname)) = LOWER(TRIM(t.vehicle_name))
-              OR LOWER(TRIM(candidate.turo_vehicle_name)) = LOWER(TRIM(t.vehicle_name))
-              OR EXISTS (
-                SELECT 1 FROM vehicle_aliases va WHERE va.vehicle_id = candidate.id AND va.active
-                  AND LOWER(TRIM(va.alias)) = LOWER(TRIM(t.vehicle_name))
-              )
-            ))
-        ) matching
-        WHERE t.turo_vehicle_id IS NOT NULL OR candidates = 1
-        ORDER BY is_active DESC, id LIMIT 1
-      ) v ON true
+      ${tripVehicleJoin}
       LEFT JOIN booking ON booking.reservation_id = t.reservation_id
       LEFT JOIN changes ON changes.reservation_id = t.reservation_id
       LEFT JOIN versions ON versions.reservation_id = t.reservation_id
@@ -464,4 +466,4 @@ async function accuracy(db) {
   return { saved, backtest };
 }
 
-module.exports = { getForecast, getMetadata, saveSettings, recordLabor, compareScenario, briefing, accuracy };
+module.exports = { ensureSchema, settings, tripVehicleJoin, getForecast, getMetadata, saveSettings, recordLabor, compareScenario, briefing, accuracy };

@@ -2,7 +2,8 @@ const express = require('express');
 const pool = require('../db');
 const { getVehicleMaintenanceSummary } = require('../services/maintenance/getVehicleMaintenanceSummary');
 const { createDataTools } = require('../services/businessQuestions/dataTools');
-const { createQuestionAnswerer } = require('../services/businessQuestions/answerQuestion');
+const { unitReport,localUnits } = require('../services/businessQuestions/localUnits');
+const { createQuestionAnswerer,validateQuestion } = require('../services/businessQuestions/answerQuestion');
 const { createTaskTools } = require('../services/businessQuestions/taskTools');
 const { isAuthEnforced } = require('../auth/config');
 const { hasPermission } = require('../auth/permissions');
@@ -16,6 +17,14 @@ router.post('/', async (req, res) => {
   activeRequests.add(actor);
   try {
     res.set('Cache-Control', 'no-store');
+    const {question}=validateQuestion(req.body);
+    const metric=req.body.telemetry_trip_id==null && unitReport(question);
+    if (metric) {
+      if (isAuthEnforced() && !(req.auth?.isActive===true && hasPermission(req.auth.role,'business.read'))) {
+        return res.status(403).json({error:'Business report access required.'});
+      }
+      return res.json(await localUnits(pool,metric));
+    }
     const canWrite = !isAuthEnforced() || (req.auth?.isActive === true && hasPermission(req.auth.role, 'maintenance.write'));
     const answerQuestion = createQuestionAnswerer({ execute,
       executeTask: canWrite ? createTaskTools({ pool, canWrite,

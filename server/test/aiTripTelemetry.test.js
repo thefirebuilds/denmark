@@ -129,7 +129,7 @@ test('AI resolves reservation first, retrieves telemetry, and cites fresh eviden
     } });
   const result = await answer({ question: 'Review telemetry for trip 62331575', history: [{ role: 'assistant', content: 'I do not have telemetry access.' }] });
   assert.deepEqual(executed, ['search_trips', 'trip_telemetry']);
-  assert.equal(result.sources[1].tool, 'trip_telemetry');
+  assert.deepEqual(result.sources.map(s=>[s.id,s.tool]), [['S2','trip_telemetry']]);
   assert.match(result.answer, /90 mph/);
 });
 
@@ -180,5 +180,5 @@ test('failed prefetched incident evidence is disclosed and invalid trip context 
   const result = await answer({ question: 'Review driving behavior', telemetry_trip_id: 7 });
   assert.equal(executions, 1);
   assert.equal(result.sources.length, 0);
-  assert.match(result.answer, /1 data lookup\(s\) failed/);
+  assert.match(result.answer, /could not be verified/);
 });

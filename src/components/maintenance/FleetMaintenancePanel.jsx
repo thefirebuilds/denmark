@@ -1168,6 +1168,7 @@ export default function FleetMaintenancePanel({
   const [savingTodo, setSavingTodo] = useState(false);
   const [todoError, setTodoError] = useState("");
   const [todoForm, setTodoForm] = useState({
+    needsParts: false,
     title: "",
     description: "",
     priority: "medium",
@@ -2246,6 +2247,7 @@ export default function FleetMaintenancePanel({
 
   function resetTodoForm() {
     setTodoForm({
+      needsParts: false,
       title: "",
       description: "",
       priority: "medium",
@@ -2357,6 +2359,7 @@ export default function FleetMaintenancePanel({
           },
           body: JSON.stringify({
             title: todoForm.title,
+            needsParts: todoForm.needsParts,
             description: todoForm.description,
             priority: todoForm.priority,
             blocksRental: todoForm.blocksRental,
@@ -3690,6 +3693,12 @@ export default function FleetMaintenancePanel({
                       />
                     </label>
 
+                    <label className="fleet-maintenance-checkbox-row">
+                      <input type="checkbox" checked={todoForm.needsParts} disabled={savingTodo}
+                        onChange={event => setTodoForm({ ...todoForm, needsParts: event.target.checked })} />
+                      Need to order parts
+                    </label>
+
                     <div className="fleet-maintenance-registration-actions">
                       <button
                         type="button"
@@ -4442,4 +4451,3 @@ export default function FleetMaintenancePanel({
     </section>
   );
 }
-

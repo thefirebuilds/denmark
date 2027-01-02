@@ -5,7 +5,7 @@ function describeLookupFailure(error) {
     code = 'invalid_arguments'; message = 'Tool arguments were invalid. Correct the arguments and retry the read-only lookup; do not ask the user to reconfirm a known internal trip ID.';
   } else if (codes.includes('AI_RESULT_TOO_LARGE')) {
     code = 'result_too_large'; message = 'The lookup exceeded the AI evidence size limit. Request a smaller selection or category, or use SQL aggregates. No conclusion about missing records can be drawn.';
-  } else if (codes.some(c => ['42703', '42P01', '42883'].includes(c))) {
+  } else if (codes.some(c => ['42703', '42P01', '42883', '42702', '42P10', '42804', '42601', '42803', '42P18', '42P09'].includes(c))) {
     code = 'schema_error'; message = 'Query referenced an unknown table, column or function. Inspect database_schema before retrying. This does not mean the requested record is missing.';
   } else if (codes.includes('57014')) {
     code = 'query_timeout'; message = 'The database query timed out or was canceled. Try a narrower read-only lookup; this does not establish that telemetry is missing.';

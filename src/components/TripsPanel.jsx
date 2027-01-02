@@ -6,6 +6,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import BusinessQuestions from "./BusinessQuestions";
+import PartsQueue from "./maintenance/PartsQueue";
 import {
   findVehicleForTrip,
   getVehicleLocationLabel,
@@ -351,6 +352,7 @@ function sortTripsWithSettings(trips, rawSettings) {
 }
 
 export default function TripsPanel({
+  onOpenMaintenanceVehicle,
   selectedTrip,
   onSelectTrip,
   pauseRefresh = false,
@@ -704,6 +706,7 @@ if (urgency.dependencyNote) {
         </span>
       </div>
 
+      <PartsQueue onOpenMaintenanceVehicle={onOpenMaintenanceVehicle} />
       <BusinessQuestions />
       <div className="panel-subbar">
         {latePickupCount > 0 && (

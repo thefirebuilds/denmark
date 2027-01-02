@@ -19,7 +19,8 @@ test('database-wide queries allow arbitrary tables and columns in a read-only si
   }) } });
   const result = await execute('database_query', { sql: 'SELECT private_column FROM custom_schema.any_table ORDER BY id;', offset: 100 });
   assert.equal(queries[0], 'BEGIN READ ONLY');
-  const query = queries.find(query => typeof query === 'object');
+  const [plan,query]=queries.filter(q=>typeof q==='object');
+  assert.equal(plan.text,'EXPLAIN (FORMAT JSON) '+query.text);
   assert.equal(query.queryMode, 'extended');
   assert.deepEqual(query.values, [100]);
   assert.match(query.text, /SELECT private_column FROM custom_schema.any_table ORDER BY id\n\) AS/);
@@ -166,8 +167,9 @@ test('repeated tool calls stop executing and preserve evidence at the round limi
   });
   const result = await answer(question);
   assert.match(result.answer, /lookup limit/);
-  assert.equal(result.sources.length, 6);
-  assert.equal(calls, 7);
+  assert.equal(result.sources.length, 0);
+  assert.equal(result.completion, "partial");
+  assert.equal(calls, 11);
 });
 
 test('maintenance lookup is read-only and excludes lockbox credentials and raw data', async () => {

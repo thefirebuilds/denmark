@@ -107,6 +107,7 @@ export function renderActiveView(ctx: ViewContext) {
   return (
     <>
       <TripsPanel
+        onOpenMaintenanceVehicle={ctx.onOpenMaintenanceVehicle}
         selectedTrip={ctx.selectedTrip}
         onSelectTrip={ctx.onTripSelectedFromQueue}
         trips={ctx.trips}

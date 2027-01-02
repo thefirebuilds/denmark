@@ -715,7 +715,7 @@ function backtestForecast(input) {
       measuredP90Coverage: stats.measuredDays ? round(stats.measuredP90Coverage / stats.measuredDays) : null })) };
 }
 
-module.exports = { runForecast, backtestForecast, reconstructTrips, normalizeConfig, defaults, ACTIVITIES, HORIZONS, PERIODS, ZONE, quantile, bounds };
+module.exports = { airport, activitiesFor, makeEvent, summarizeActuals, runForecast, backtestForecast, reconstructTrips, normalizeConfig, defaults, ACTIVITIES, HORIZONS, PERIODS, ZONE, quantile, bounds };
 
 function summarizeActuals(actuals) {
   return Object.fromEntries(Object.keys(ACTIVITIES).map(key => {

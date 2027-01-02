@@ -784,7 +784,7 @@ export default function MaintenanceQueuePanel({
     setReassigningTaskId(null);
     setEditingTaskId(taskId);
     setTaskEditError('');
-    setTaskEdit({ title: task.title || item.title || '', description: task.description || '',
+    setTaskEdit({ needsParts: task.trigger_context?.needsParts === true, title: task.title || item.title || '', description: task.description || '',
       priority: task.priority || 'medium', estimated_labor_hours: task.estimated_labor_hours ?? '',
       blocks_rental: Boolean(task.blocks_rental), blocks_guest_export: Boolean(task.blocks_guest_export) });
   }
@@ -1250,6 +1250,7 @@ export default function MaintenanceQueuePanel({
             <label><span>Description</span><textarea rows={4} value={taskEdit.description} disabled={isUpdating} onChange={event => setTaskEdit({ ...taskEdit, description: event.target.value })} /></label>
             <label><span>Priority</span><select value={taskEdit.priority} disabled={isUpdating} onChange={event => setTaskEdit({ ...taskEdit, priority: event.target.value })}>{['low', 'medium', 'high', 'urgent'].map(value => <option key={value} value={value}>{humanizeQueueValue(value)}</option>)}</select></label>
             <label><span>Estimated labor hours</span><input type="number" min="0" step="any" value={taskEdit.estimated_labor_hours} disabled={isUpdating} onChange={event => setTaskEdit({ ...taskEdit, estimated_labor_hours: event.target.value })} /></label>
+            <label><span><input type="checkbox" checked={taskEdit.needsParts} disabled={isUpdating} onChange={event => setTaskEdit({ ...taskEdit, needsParts: event.target.checked })} /> Need to order parts</span></label>
             <label><span><input type="checkbox" checked={taskEdit.blocks_rental} disabled={isUpdating} onChange={event => setTaskEdit({ ...taskEdit, blocks_rental: event.target.checked })} /> Blocks rental</span></label>
             <label><span><input type="checkbox" checked={taskEdit.blocks_guest_export} disabled={isUpdating} onChange={event => setTaskEdit({ ...taskEdit, blocks_guest_export: event.target.checked })} /> Blocks guest export</span></label>
             {taskEditError && <p role="alert">{taskEditError}</p>}
@@ -1320,6 +1321,7 @@ export default function MaintenanceQueuePanel({
                 >
                   {isUpdating ? "Closing..." : "Close task"}
                 </button>
+                {task?.trigger_context?.needsParts === true && <small>Parts needed</small>}
                 {isManualTodo(task) && <button type="button" className="maintenance-queue-action" onClick={() => handleStartEditTask(item)} disabled={isUpdating}>Edit</button>}
                 <button
                   type="button"
@@ -1586,5 +1588,3 @@ export default function MaintenanceQueuePanel({
     </aside>
   );
 }
-
-

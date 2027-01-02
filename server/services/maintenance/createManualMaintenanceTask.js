@@ -112,6 +112,7 @@ async function createManualMaintenanceTask(client, vin, input = {}) {
       sourceKey,
       JSON.stringify({
         reportedBy,
+        needsParts: input.needsParts === true,
         noteSource: input.noteSource || source,
         createdFrom: input.createdFrom || "maintenance_todo_form",
       }),

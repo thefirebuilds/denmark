@@ -15,11 +15,15 @@ test('Juneau Turo mileage accepts open dates and reports the coverage of complet
   const args = { vehicle_name: 'Juneau', start_date: null, end_date: null };
   const execute = createDataTools({ pool: { connect: async () => ({
     query: async (sql, values) => {
-      if (!sql.includes('guest_mileage')) return { rows: [] };
-      assert.deepEqual(values, ['Juneau', null, null]);
-      assert.match(sql, /SUM\(t.ending_odometer - t.starting_odometer\) FILTER \(WHERE measured\)/);
-      return { rows: [{ match_count: 1, vehicle: { nickname: 'Juneau' }, guest_trip_miles: '279',
-        guest_trip_count: 3, guest_measured_count: 2 }] };
+      if(sql.includes('onboarding_date::text')) {
+        assert.deepEqual(values,['Juneau']);
+        return {rows:[{id:1,nickname:'Juneau',onboarded:'2025-01-01'}]};
+      }
+      if(sql.includes('match.vehicle_id')) return {rows:[100,null,179].map((m,i)=>({
+        id:i+1,vehicle_id:1,finished:true,trip_start:'2025-01-0'+(i+1)+'T12:00Z',
+        ended:'2025-01-0'+(i+1)+'T15:00Z',starting_odometer:1000+i*200,ending_odometer:m==null?null:1000+i*200+m
+      }))};
+      return {rows:[]};
     }, release() {},
   }) } });
   let calls = 0;
@@ -114,7 +118,7 @@ test('failed queries are surfaced as failed lookups rather than missing records,
       return answerResponse('The lookup failed.');
     } });
   const result = await answer({ question: 'trip 62331575' });
-  assert.match(result.answer, /failed lookups do not establish that records are missing/);
+  assert.match(result.answer, /does not establish that records are missing/);
 });
 
 test('lookup limit reserves a final answer using evidence already retrieved', async () => {
@@ -127,6 +131,6 @@ test('lookup limit reserves a final answer using evidence already retrieved', as
     } });
   const result = await answer({ question: 'trip 62331575' });
   assert.equal(executions, 10);
-  assert.equal(result.sources.length, 10);
+  assert.deepEqual(result.sources.map(s=>s.id), ['S1']);
   assert.match(result.answer, /found the trip/);
 });

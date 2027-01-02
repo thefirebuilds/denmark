@@ -39,6 +39,12 @@ export default function TripPathMap({ tripId, activityUrl, compact = false, titl
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [page, setPage] = useState(0);
+  const [latestTrip, setLatestTrip] = useState(null);
+  const latest = !activityUrl && tripId != null && latestTrip === tripId;
+
+  useEffect(() => {
+    setLatestTrip(null);
+  }, [tripId, activityUrl]);
 
   useEffect(() => {
     let cancelled = false;
@@ -59,7 +65,7 @@ export default function TripPathMap({ tripId, activityUrl, compact = false, titl
         const res = await fetch(
           activityUrl ? `${API_BASE}${activityUrl}` : `${API_BASE}/api/trips/${encodeURIComponent(
             tripId
-          )}/telemetry-path?limit=5000`,
+          )}/telemetry-path?limit=5000${latest ? "&latest=true" : ""}`,
           { credentials: "include" }
         );
 
@@ -76,6 +82,7 @@ export default function TripPathMap({ tripId, activityUrl, compact = false, titl
           : [];
 
         setPath(points);
+        if (latest) setPage(splitActivities(points).length);
         setPointCount(Number(body?.point_count || points.length || 0));
       } catch (err) {
         if (!cancelled) {
@@ -93,8 +100,9 @@ export default function TripPathMap({ tripId, activityUrl, compact = false, titl
     return () => {
       cancelled = true;
     };
-  }, [tripId, activityUrl]);
+  }, [tripId, activityUrl, latest]);
 
+  const truncated = pointCount > path.length;
   const activities = useMemo(() => activityUrl ? [path] : splitActivities(path), [activityUrl, path]);
   const visibleActivities = useMemo(() => page ? activities.slice(page - 1, page) : activities, [activities, page]);
   const renderPoints = useMemo(() => samplePoints(visibleActivities.flat()), [visibleActivities]);
@@ -136,11 +144,18 @@ export default function TripPathMap({ tripId, activityUrl, compact = false, titl
         ) : null}
       </div>
 
-      {!activityUrl && !loading && activities.length > 1 && (
+      {!activityUrl && !loading && (activities.length > 1 || truncated || latest) && (
         <div className="trip-path-pagination" role="group" aria-label="Trip GPS activities">
-          <button type="button" onClick={() => setPage(0)} aria-pressed={page === 0}>Full trip</button>
+          <button type="button" onClick={() => { setLatestTrip(null); setPage(0); }} aria-pressed={!latest && page === 0}>Full trip</button>
           <button type="button" disabled={page <= 1} onClick={() => setPage(page - 1)}>Previous</button>
           <button type="button" disabled={page >= activities.length} onClick={() => setPage(page + 1)}>{page ? "Next" : "First activity"}</button>
+          <button type="button"
+            disabled={page === activities.length && (!truncated || latest)}
+            onClick={() => {
+              if (truncated && !latest) setLatestTrip(tripId);
+              else setPage(activities.length);
+            }}
+          >Last activity</button>
           <span aria-live="polite">
             {page ? `Activity ${page} of ${activities.length} · ${formatDateTime(startPoint?.seenAt)} – ${formatDateTime(endPoint?.seenAt)}` : `${activities.length} recorded activities`}
           </span>
@@ -172,7 +187,7 @@ export default function TripPathMap({ tripId, activityUrl, compact = false, titl
       </div>
 
       {path.length > 0 && pointCount > path.length && (
-        <div className="trip-path-note">Loaded the first {path.length.toLocaleString("en-US")} of {pointCount.toLocaleString("en-US")} snapshots.</div>
+        <div className="trip-path-note">Loaded the {latest ? "latest" : "first"} {path.length.toLocaleString("en-US")} of {pointCount.toLocaleString("en-US")} snapshots.</div>
       )}
       {visiblePointCount > renderPoints.length ? (
         <div className="trip-path-note">

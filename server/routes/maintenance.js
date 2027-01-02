@@ -599,7 +599,29 @@ router.post("/vehicles/:vin/maintenance-rules", async (req, res) => {
 // ------------------------------------------------------------
 // POST manual maintenance to-do for a vehicle
 // ------------------------------------------------------------
+router.get('/maintenance-tasks/parts', async (_req, res) => {
+  try {
+    const { rows } = await pool.query(`
+      SELECT t.id, t.title, t.description, t.priority, t.created_at,
+        COALESCE(NULLIF(v.nickname, ''), v.turo_vehicle_name, v.vin) AS vehicle,
+        COALESCE(NULLIF(v.turo_vehicle_id, ''), NULLIF(v.nickname, ''), v.vin) AS vehicle_key
+      FROM maintenance_tasks t JOIN vehicles v ON v.vin = t.vehicle_vin
+      WHERE t.status IN ('open', 'scheduled', 'in_progress', 'deferred')
+        AND t.trigger_context->'needsParts' = 'true'::jsonb
+      ORDER BY lower(v.nickname), v.id, t.created_at, t.id
+    `);
+    res.set('Cache-Control', 'no-store');
+    res.json({ items: rows });
+  } catch (error) {
+    console.error('[maintenance] parts list failed', error.code);
+    res.status(500).json({ error: 'Could not load the parts list.' });
+  }
+});
+
 router.post("/vehicles/:vin/maintenance-tasks", async (req, res) => {
+  if (req.body?.needsParts !== undefined && typeof req.body.needsParts !== 'boolean') {
+    return res.status(400).json({ error: 'Need to order parts must be true or false.' });
+  }
   const client = await pool.connect();
 
   try {
@@ -639,7 +661,7 @@ router.post("/vehicles/:vin/maintenance-tasks", async (req, res) => {
 router.patch("/maintenance-tasks/:taskId", async (req, res) => {
   try {
     const taskId = Number(req.params.taskId);
-    const editableFields = ['title', 'description', 'priority', 'blocks_rental', 'blocks_guest_export'];
+    const editableFields = ['title', 'description', 'priority', 'blocks_rental', 'blocks_guest_export', 'needsParts'];
     const edits = Object.fromEntries(editableFields.filter(key => Object.prototype.hasOwnProperty.call(req.body || {}, key)).map(key => [key, req.body[key]]));
     if ('title' in edits) {
       if (typeof edits.title !== 'string' || !edits.title.trim()) return res.status(400).json({ error: 'Give the to-do a title.' });
@@ -647,8 +669,8 @@ router.patch("/maintenance-tasks/:taskId", async (req, res) => {
     }
     if ('description' in edits && typeof edits.description !== 'string') return res.status(400).json({ error: 'Description must be text.' });
     if ('priority' in edits && !['low', 'medium', 'high', 'urgent'].includes(edits.priority)) return res.status(400).json({ error: 'Invalid task priority' });
-    for (const key of ['blocks_rental', 'blocks_guest_export']) {
-      if (key in edits && typeof edits[key] !== 'boolean') return res.status(400).json({ error: 'Task blockers must be true or false.' });
+    for (const key of ['blocks_rental', 'blocks_guest_export', 'needsParts']) {
+      if (key in edits && typeof edits[key] !== 'boolean') return res.status(400).json({ error: 'Checkbox values must be true or false.' });
     }
     const statusProvided = Object.prototype.hasOwnProperty.call(req.body || {}, "status");
     const vehicleVinProvided = Object.prototype.hasOwnProperty.call(
@@ -745,7 +767,12 @@ router.patch("/maintenance-tasks/:taskId", async (req, res) => {
     const values = [taskId];
     for (const [key, value] of Object.entries(edits)) {
       values.push(value);
-      updates.push(`${key} = $${values.length}`);
+      if (key === 'needsParts') {
+        updates.push(`trigger_context = jsonb_set(COALESCE(trigger_context, '{}'::jsonb),
+          '{needsParts}', to_jsonb($${values.length}::boolean), true)`);
+      } else {
+        updates.push(`${key} = $${values.length}`);
+      }
     }
 
     if (statusProvided) {

@@ -6,8 +6,16 @@ function tool(name, description, properties) {
   return { type: 'function', name, description, strict: true,
     parameters: { type: 'object', properties, required: Object.keys(properties), additionalProperties: false } };
 }
+const { fleetMileage, operations, catalog } = require('./fleetReports');
+const metrics = ['maintenance','idle','airport','utilization','forecast'];
 const definitions = [
-  tool('vehicle_mileage', 'Calculate a vehicle mileage period using Denmark fleet records. Resolves canonical names, nicknames and active aliases internally; use null vehicle_name for all vehicles. Returns the onboard date, initial verified reading, latest completed-trip ending odometer, alternative observations, chronological consistency and a best-supported miles calculation in miles.', {
+  tool('fleet_operations','Maintenance spending by vehicle, current idle fleet, scheduled airport deliveries and retrievals, monthly utilization or latest stored workload forecast. Inclusive Chicago dates. Send today for current data.', {
+    metric:{type:'string',enum:metrics},start_date:date,end_date:date,
+  }),
+  tool('business_catalog','Discover Denmark definitions, authoritative services and visible relations. Use a substring or null to list tables and views.',{
+    search:{type:['string','null']},offset:{type:'integer'},
+  }),
+  tool('vehicle_mileage', 'Calculate a vehicle mileage period using Denmark fleet records. Resolves canonical names, nicknames and active aliases internally; use null vehicle_name for all vehicles. Returns the onboard date, initial recorded reading, latest completed-trip ending odometer, alternative observations, chronological consistency and a best-supported miles calculation in miles.', {
     vehicle_name: { type: ['string', 'null'], description: 'Canonical vehicle name, nickname or stored alias, or null for all vehicles.' },
     start_date: { ...date, type: ['string', 'null'], description: 'Optional inclusive start override, YYYY-MM-DD; null defaults to the vehicle onboarding date.' },
     end_date: { ...date, type: ['string', 'null'], description: 'Optional inclusive end override, YYYY-MM-DD; null defaults to today.' },
@@ -59,6 +67,9 @@ function validateArgsInternal(name, args) {
   if (!definition || !args || typeof args !== 'object' || Array.isArray(args)) throw new Error('Invalid data request');
   const keys = Object.keys(definition.parameters.properties);
   if (Object.keys(args).some((key) => !keys.includes(key)) || keys.some((key) => !(key in args))) throw new Error('Invalid data request fields');
+  if (name === 'fleet_operations' && !metrics.includes(args.metric)) throw Error('Invalid metric');
+  if (name === 'business_catalog' && (!Number.isSafeInteger(args.offset) || args.offset<0 ||
+    (args.search!==null && (typeof args.search!=='string'||args.search.length>100)))) throw Error('Invalid catalog search');
   if (name === 'trip_telemetry') {
     if (!Number.isSafeInteger(args.trip_id) || args.trip_id <= 0 ||
         !['summary', 'snapshots', 'signals', 'snapshot', 'incidents'].includes(args.view) ||
@@ -167,8 +178,14 @@ function createDataTools({ pool, getMaintenanceSummary }) {
           basis: 'Individual trip records across all dates. returned_at is the recorded actual return/detection time; scheduled_return_at is only the booked deadline. A null actual return timestamp means it was not recorded here, not that the trip was not found.' };
       } else if (name === 'database_schema') {
         const result = await client.query(`SELECT table_schema, table_name, column_name,
-          data_type, udt_name, is_nullable, column_default
-          FROM information_schema.columns
+          data_type, udt_name, is_nullable,
+          CASE WHEN column_name LIKE '%odometer%' OR column_name LIKE '%_miles' THEN 'miles'
+               WHEN column_name IN ('price','tax','acquisition_cost','amount') THEN 'USD' END AS unit,
+          (SELECT jsonb_agg(DISTINCT pg_get_constraintdef(k.oid)) FROM pg_constraint k
+            JOIN pg_class r ON r.oid=k.conrelid JOIN pg_namespace n ON n.oid=r.relnamespace
+            WHERE n.nspname=c.table_schema AND r.relname=c.table_name AND c.ordinal_position=ANY(k.conkey)
+            AND k.contype IN ('p','f','u','c') AND ($2::text IS NOT NULL)) AS constraints
+          FROM information_schema.columns c
           WHERE ($1::text IS NULL OR table_schema = $1)
             AND ($2::text IS NULL OR table_name = $2)
           ORDER BY table_schema, table_name, ordinal_position LIMIT 201 OFFSET $3`,
@@ -180,11 +197,11 @@ function createDataTools({ pool, getMaintenanceSummary }) {
         // protocol rejects multiple statements, including attempts to end the
         // read-only transaction. There is intentionally no table/column allowlist.
         const sql = args.sql.trim().replace(/;\s*$/, '');
-        await client.query({ text: `EXPLAIN (VERBOSE, COSTS FALSE) ${sql}`, values: [], queryMode: 'extended' });
-        const result = await client.query({
-          text: `SELECT * FROM (\n${sql}\n) AS business_question_result LIMIT 101 OFFSET $1`,
-          values: [args.offset], queryMode: 'extended',
-        });
+        const query = { text: `SELECT * FROM (\n${sql}\n) AS business_question_result LIMIT 101 OFFSET $1`,
+          values:[args.offset], queryMode:'extended' };
+        // PostgreSQL resolves identifiers, types and privileges before fetching any records.
+        await client.query({ ...query, text:'EXPLAIN (FORMAT JSON) ' + query.text });
+        const result = await client.query(query);
         const records = [];
         let bytes = 0;
         for (const row of result.rows.slice(0, 100)) {
@@ -193,123 +210,20 @@ function createDataTools({ pool, getMaintenanceSummary }) {
           bytes += size;
           records.push(row);
         }
-        if (result.rows.length && !records.length) throw new Error('Select smaller fields or aggregate oversized rows');
+        if (result.rows.length && !records.length) throw Object.assign(Error('Select smaller fields or aggregate oversized rows'),{code:'AI_RESULT_TOO_LARGE'});
         data = { records, returned_count: records.length,
           next_offset: result.rows.length > records.length ? args.offset + records.length : null,
           basis: 'Read-only query across the connected database. A result page is not a full-database total unless the SQL computes that total.' };
       } else if (name === 'vehicle_mileage') {
-        const result = await client.query(`
-          WITH requested_vehicle AS (
-            SELECT v.*
-            FROM vehicles v
-            WHERE $1::text IS NULL
-              OR LOWER(TRIM(v.nickname)) = LOWER(TRIM($1))
-              OR LOWER(TRIM(v.turo_vehicle_name)) = LOWER(TRIM($1))
-              OR EXISTS (
-                SELECT 1 FROM vehicle_aliases a
-                WHERE a.vehicle_id = v.id AND a.active = true
-                  AND LOWER(TRIM(a.alias)) = LOWER(TRIM($1))
-              )
-            ORDER BY v.id LIMIT 2
-          ),
-          vehicle AS (
-            SELECT * FROM requested_vehicle
-          ),
-          initial_candidates AS (
-            SELECT 'manual/odometer history' AS source, h.odometer_miles AS odometer_miles,
-              h.recorded_at AS observed_at, h.source AS detail
-            FROM vehicle v JOIN vehicle_odometer_history h ON h.vehicle_id = v.id
-            WHERE h.odometer_miles IS NOT NULL
-              AND ($2::date IS NOT NULL OR v.onboarding_date IS NULL OR h.recorded_at::date >= v.onboarding_date)
-              AND ($2::date IS NULL OR h.recorded_at::date >= $2::date)
-            UNION ALL
-            SELECT 'maintenance event', me.odometer_miles, me.performed_at, me.result
-            FROM vehicle v JOIN maintenance_events me ON me.vehicle_vin = v.vin
-            WHERE me.odometer_miles IS NOT NULL
-              AND ($2::date IS NOT NULL OR v.onboarding_date IS NULL OR me.performed_at::date >= v.onboarding_date)
-              AND ($2::date IS NULL OR me.performed_at::date >= $2::date)
-            UNION ALL
-            SELECT 'completed trip start', t.starting_odometer, t.trip_start,
-              CONCAT('reservation ', t.reservation_id::text)
-            FROM vehicle v JOIN trips t ON
-              (v.turo_vehicle_id IS NOT NULL AND t.turo_vehicle_id = v.turo_vehicle_id)
-              OR (v.turo_vehicle_id IS NULL AND LOWER(TRIM(t.vehicle_name)) = LOWER(TRIM(v.nickname)))
-            WHERE t.deleted_at IS NULL AND t.canceled_at IS NULL
-              AND t.starting_odometer IS NOT NULL AND t.starting_odometer > 0
-              AND ($2::date IS NOT NULL OR v.onboarding_date IS NULL OR t.trip_start::date >= v.onboarding_date)
-              AND ($2::date IS NULL OR t.trip_start::date >= $2::date)
-          ),
-          latest_trip AS (
-            SELECT t.id, t.reservation_id, t.trip_start,
-              COALESCE(t.returned_at, t.completed_at, t.trip_end) AS trip_end,
-              t.ending_odometer, t.starting_odometer, t.mileage_included
-            FROM vehicle v JOIN trips t ON
-              (v.turo_vehicle_id IS NOT NULL AND t.turo_vehicle_id = v.turo_vehicle_id)
-              OR (v.turo_vehicle_id IS NULL AND LOWER(TRIM(t.vehicle_name)) = LOWER(TRIM(v.nickname)))
-            WHERE t.deleted_at IS NULL AND t.canceled_at IS NULL
-              AND LOWER(COALESCE(t.status, '')) NOT IN ('canceled', 'cancelled')
-              AND LOWER(COALESCE(t.workflow_stage, '')) <> 'canceled'
-              AND t.ending_odometer IS NOT NULL AND t.ending_odometer > 0
-              AND ($2::date IS NULL OR COALESCE(t.returned_at, t.completed_at, t.trip_end)::date >= $2::date)
-              AND ($3::date IS NULL OR COALESCE(t.returned_at, t.completed_at, t.trip_end)::date <= $3::date)
-              AND ($2::date IS NOT NULL OR v.onboarding_date IS NULL OR COALESCE(t.returned_at, t.completed_at, t.trip_end)::date >= v.onboarding_date)
-            ORDER BY COALESCE(t.returned_at, t.completed_at, t.trip_end) DESC NULLS LAST, t.id DESC LIMIT 1
-          ),
-          initial AS (
-            SELECT * FROM initial_candidates
-            ORDER BY observed_at ASC NULLS LAST, odometer_miles ASC LIMIT 1
-          ),
-          guest_mileage AS (
-            SELECT SUM(t.ending_odometer - t.starting_odometer) FILTER (WHERE measured)::numeric AS miles,
-              COUNT(*)::int AS trip_count, COUNT(*) FILTER (WHERE measured)::int AS measured_count
-            FROM vehicle v JOIN trips t ON
-              (v.turo_vehicle_id IS NOT NULL AND t.turo_vehicle_id = v.turo_vehicle_id)
-              OR (t.turo_vehicle_id IS NULL AND LOWER(TRIM(t.vehicle_name)) = LOWER(TRIM(v.nickname)))
-            CROSS JOIN LATERAL (SELECT t.starting_odometer > 0 AND t.ending_odometer >= t.starting_odometer AS measured) odometer
-            WHERE t.deleted_at IS NULL AND t.canceled_at IS NULL
-              AND LOWER(COALESCE(t.status, '')) NOT IN ('canceled', 'cancelled')
-              AND LOWER(COALESCE(t.workflow_stage, '')) <> 'canceled'
-              AND COALESCE(t.returned_at, t.trip_end) <= NOW()
-              AND (COALESCE($2::date, v.onboarding_date) IS NULL
-                OR (t.trip_start AT TIME ZONE 'America/Chicago')::date >= COALESCE($2::date, v.onboarding_date))
-              AND ($3::date IS NULL OR (t.trip_start AT TIME ZONE 'America/Chicago')::date <= $3::date)
-          )
-          SELECT (SELECT COUNT(*)::int FROM requested_vehicle) AS match_count,
-            (SELECT jsonb_build_object(
-              'id', v.id, 'nickname', v.nickname, 'turo_vehicle_name', v.turo_vehicle_name,
-              'onboarding_date', v.onboarding_date, 'acquisition_cost', v.acquisition_cost,
-              'current_odometer_miles', v.current_odometer_miles
-            ) FROM requested_vehicle v LIMIT 1) AS vehicle,
-            (SELECT row_to_json(initial) FROM initial) AS initial,
-            (SELECT row_to_json(latest_trip) FROM latest_trip) AS latest_trip,
-            (SELECT miles FROM guest_mileage) AS guest_trip_miles,
-            (SELECT trip_count FROM guest_mileage) AS guest_trip_count,
-            (SELECT measured_count FROM guest_mileage) AS guest_measured_count`,
-        [args.vehicle_name?.trim() ?? null, args.start_date, args.end_date]);
-        const row = result.rows[0];
-        const matched = Number(row.match_count) === 1;
-        const initial = matched ? row.initial : null;
-        const latest = matched ? row.latest_trip : null;
-        const initialMiles = initial?.odometer_miles == null ? null : Number(initial.odometer_miles);
-        const latestMiles = latest?.ending_odometer == null ? null : Number(latest.ending_odometer);
-        const calculated = initialMiles != null && latestMiles != null ? latestMiles - initialMiles : null;
-        data = {
-          match_count: row.match_count,
-          vehicle: matched ? row.vehicle : null,
-          period: { start_date: args.start_date || (matched && row.vehicle?.onboarding_date) || null, end_date: args.end_date || null },
-          initial_reading: initial ? { odometer_miles: initialMiles, observed_at: initial.observed_at,
-            source: initial.source, detail: initial.detail, measurement: 'miles' } : null,
-          latest_completed_trip: latest ? { ...latest, ending_odometer_miles: latestMiles,
-            measurement: 'miles' } : null,
-          calculated_miles_since_onboarding: calculated,
-          guest_trip_miles_from_completed_odometers: matched && row.guest_trip_miles != null ? Number(row.guest_trip_miles) : null,
-          completed_guest_trips: matched ? Number(row.guest_trip_count) : null,
-          completed_guest_trips_with_valid_odometers: matched ? Number(row.guest_measured_count) : null,
-          estimated_operational_mileage: calculated == null || row.guest_trip_miles == null ||
-            Number(row.guest_trip_count) !== Number(row.guest_measured_count)
-            ? null : Math.max(0, calculated - Number(row.guest_trip_miles)),
-          basis: 'Guest miles sum valid end-minus-start readings from ended, noncanceled Turo trips. Trips with missing or regressed readings are counted in coverage and omitted from miles. The vehicle-wide difference also includes driving between trips.'
-        };
+        data = await fleetMileage(client,args);
+      } else if (name === 'fleet_operations') {
+        data = await operations(client,args);
+      } else if (name === 'business_catalog') {
+        const {rows}=await client.query(`SELECT table_schema, table_name, table_type FROM information_schema.tables
+          WHERE table_schema NOT IN ('pg_catalog','information_schema') AND
+          ($1::text IS NULL OR strpos(lower(table_name),lower($1))>0)
+          ORDER BY table_schema,table_name LIMIT 101 OFFSET $2`,[args.search,args.offset]);
+        data={definitions:catalog,relations:rows.slice(0,100),next_offset:rows.length>100?args.offset+100:null};
       } else if (name === 'search_guest_messages') {
         const result = await client.query(`WITH guest_text AS (
           SELECT m.id, COALESCE(m.message_timestamp, m.created_at) AS received_at,
